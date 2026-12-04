@@ -30,6 +30,8 @@ import datetime
 import requests
 from concurrent.futures import ThreadPoolExecutor
 
+import CartesImage as images_cartes   # image des 8 cartes (facultative : sans Pillow, le bot répond en texte)
+
 # ========================
 # 🔹 Réglages
 # ========================
@@ -1676,8 +1678,26 @@ def ligne_confiance_deck(deck, mode):
             f"(intervalle `{100 * deck['bas']:.0f}`–`{100 * deck['haut']:.0f}%`)")
 
 
-def construire_reponse(mode, decks, tag, devine):
-    """Renvoie (texte_simple, embed)."""
+def embed_image_deck(pieces, nom, titre, ids, evo_de, profil, couleur=3447003):
+    """Embed « image du deck » (8 cartes + niveaux si on connaît le profil). `pieces` : dict {nom_fichier: octets} à joindre
+    au message. Renvoie None si l'image n'a pas pu être faite (le texte de la réponse suffit alors)."""
+    try:
+        images_cartes.charger_catalogue(api_get)
+        cartes = [{"id": i, "forme": {1: "e", 2: "h"}.get(evo_de.get(i, 0), "n"),
+                   "niveau": niveau_jeu(profil[i]) if profil and i in profil else None} for i in ids]
+        png = images_cartes.bande(cartes, avec_niveau=bool(profil))
+    except Exception as e:                       # une image ratée ne doit jamais bloquer la réponse
+        print(f"[Image] deck sans image : {e}", file=sys.stderr)
+        return None
+    if not png:
+        return None
+    pieces[nom] = png
+    return {"title": titre, "color": couleur, "image": {"url": f"attachment://{nom}"}}
+
+
+def construire_reponse(mode, decks, tag, devine, images=None):
+    """Renvoie (texte_simple, embed). Si `images` est un dict, on y range les images des decks {nom: octets} et l'embed
+    porte en plus les clés "_avant" / "_apres" (listes d'embeds-images à placer avant / après lui, à retirer avant l'envoi)."""
     note_auto = None
     if not decks:
         decks, note_auto = decks_du_joueur(mode, tag)
@@ -1704,7 +1724,7 @@ def construire_reponse(mode, decks, tag, devine):
     if mode == "gdc" and tag:
         autres = autres_decks_guerre(tag, [d[0] for d in decks], 4 - len(decks))
     if mode == "gdc" and len(decks) >= 2:
-        return None, construire_embed_gdc(decks, autres, stats, p0, combats, profil, source, note_auto)
+        return None, construire_embed_gdc(decks, autres, stats, p0, combats, profil, source, note_auto, images)
     exclues = {c for a in autres for c in a}
     evo = [s > 0 for s in slots]
 
@@ -1842,10 +1862,16 @@ def construire_reponse(mode, decks, tag, devine):
                     "un conseil, pas une garantie. Je juge les cartes une par une, pas ta façon de jouer : si ton deck marche déjà bien, garde-le et monte tes cartes.")
     embed = {"title": f"🔎 Analyse de deck — {nom_mode}", "description": assembler(sections), "color": 3447003,
              "footer": {"text": "Autre deck ? Colle le lien (écris gdc, voie ou classe avant) · !aide pour les consignes"}}
+    if images is not None:
+        avant = embed_image_deck(images, "deck.png", "🃏 Ton deck", ids, evo_de, profil)
+        apres = embed_image_deck(images, "deck_ameliore.png", "🔧 Deck amélioré", nouveau,
+                                 {c: v for c, v in evo_de.items() if c in nouveau}, profil, 3066993) if changements else None
+        embed["_avant"] = [avant] if avant else []
+        embed["_apres"] = [apres] if apres else []
     return None, embed
 
 
-def construire_embed_gdc(decks, autres, stats, p0, combats, profil, source, note_auto=None):
+def construire_embed_gdc(decks, autres, stats, p0, combats, profil, source, note_auto=None, images=None):
     """Analyse de plusieurs decks de guerre à la fois, sans carte commune.
     `autres` : decks retrouvés dans l'historique du joueur, qui ne sont pas modifiés (seules leurs cartes sont protégées)."""
     nb = len(decks)
@@ -1874,8 +1900,13 @@ def construire_embed_gdc(decks, autres, stats, p0, combats, profil, source, note
         entete += ("\n⚠️ Cartes présentes dans plusieurs decks : " + ", ".join(nom_fr(stats[c]["name"]) if c in stats else str(c) for c in doublons)
                    + " (corrigé ci-dessous)")
     sections = [entete]
+    embeds_images = []
     for k, deck in enumerate(nouveaux):
         slots = [decks[k][1][p] if deck[p] == ids_liste[k][p] else 0 for p in range(8)]
+        if images is not None:
+            e_img = embed_image_deck(images, f"deck{k + 1}.png", f"🃏 Deck {k + 1}", deck, dict(zip(deck, slots)), profil)
+            if e_img:
+                embeds_images.append(e_img)
         lignes = []
         for kk, sortant, entrant, origine in changements:
             if kk != k:
@@ -1895,8 +1926,12 @@ def construire_embed_gdc(decks, autres, stats, p0, combats, profil, source, note
     sections.append(f"-# Les {len(tous_nouveaux)} decks n'ont aucune carte en commun ({len(set(toutes))} cartes différentes). "
                     "Estimation basée sur le winrate des cartes chez les meilleurs joueurs, niveau des cartes pris en compte : un conseil, pas une garantie."
                     + ("" if profil else " Sans ton tag, je ne peux pas vérifier que tu possèdes ces cartes ni leur niveau."))
-    return {"title": "🔎 Analyse de tes decks de guerre", "description": assembler(sections), "color": 3447003,
-            "footer": {"text": "Autre analyse ? Colle tes 4 liens (écris gdc avant) · !aide pour les consignes"}}
+    embed = {"title": "🔎 Analyse de tes decks de guerre", "description": assembler(sections), "color": 3447003,
+             "footer": {"text": "Autre analyse ? Colle tes 4 liens (écris gdc avant) · !aide pour les consignes"}}
+    if images is not None:
+        embed["_avant"] = embeds_images
+        embed["_apres"] = []
+    return embed
 
 
 # ========================
@@ -1928,6 +1963,21 @@ def discord(methode, chemin, **kw):
 
 
 COCHE = "%E2%9C%85"   # ✅
+
+
+def envoyer_reponse(corps, pieces):
+    """Poste la réponse, images jointes. Si Discord refuse le message avec les images, on réessaie sans elles."""
+    chemin = f"/channels/{CHANNEL_ID}/messages"
+    if pieces:
+        fichiers = {f"files[{k}]": (nom, octets, "image/png") for k, (nom, octets) in enumerate(pieces.items())}
+        code, rep_ = discord("POST", chemin, data={"payload_json": json.dumps(corps)}, files=fichiers)
+        if code in (200, 201):
+            return code, rep_
+        print(f"[Image] message avec images refusé (code {code}) : nouvel essai sans images.", file=sys.stderr)
+        sans = dict(corps)
+        sans["embeds"] = [{k: v for k, v in e.items() if k != "image"} for e in corps.get("embeds", []) if e.get("description")]
+        corps = sans
+    return discord("POST", chemin, json=corps)
 
 
 def repondre():
@@ -1993,14 +2043,17 @@ def repondre():
         corps = {"message_reference": {"message_id": m["id"], "fail_if_not_exists": False},
                  "allowed_mentions": {"parse": [], "replied_user": False}}
         try:
-            texte, embed = construire_reponse(*lire_demande(contenu))
+            pieces = {}
+            texte, embed = construire_reponse(*lire_demande(contenu), images=pieces)
             if embed:
-                corps["embeds"] = [embed]
+                avant, apres = embed.pop("_avant", []), embed.pop("_apres", [])
+                corps["embeds"] = avant + [embed] + apres
             else:
                 corps["content"] = texte
         except ValueError as e:
             corps["content"] = str(e)
-        code, _ = discord("POST", f"/channels/{CHANNEL_ID}/messages", json=corps)
+            pieces = {}
+        code, _ = envoyer_reponse(corps, pieces)
         if code not in (200, 201):
             print(f"[ERREUR] Réponse non envoyée (code {code}).", file=sys.stderr)
             discord("DELETE", f"/channels/{CHANNEL_ID}/messages/{m['id']}/reactions/{COCHE}/@me")  # on réessaiera
