@@ -1748,13 +1748,31 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
         return nom
 
     blocs = []                                   # blocs « deck + image » (embeds séparés) quand les images marchent
+    _formes = {}
+
+    def slots_pour(cartes_b):
+        """Forme jouée par chaque carte d'un deck proposé (1 = évolution, 2 = héros), la même que dans le lien « Copier ce deck ».
+        Les champions (toujours en héros) sont laissés à 0 : leur image normale est déjà la bonne."""
+        cle = tuple(cartes_b)
+        if cle not in _formes:
+            try:
+                sl = dict(meilleure_version(list(cartes_b), evo_de, profil, stats, mode)["slots"]) if mode in ("classe", "voie") else {}
+            except Exception:
+                sl = {}
+            if mode not in ("classe", "voie"):
+                sl = {c: evo_de.get(c, 0) for c in cartes_b}
+            _formes[cle] = {c: (0 if est_champion(c, stats, profil) else sl.get(c, 0)) for c in cartes_b}
+        return _formes[cle]
+
+    def avec_forme(i, sl):
+        """Nom français de la carte, suivi de (Evo) ou (Héros) si elle est jouée sous cette forme."""
+        return nom_carte(i, False) + {1: " (Evo)", 2: " (Héros)"}.get(sl.get(i, 0), "")
 
     def bloc(titre, corps, cartes_b, couleur=3447003):
         """Un bloc de l'analyse qui concerne un autre deck : embed avec l'image de ses 8 cartes si possible,
         sinon simple section de texte dans l'embed principal."""
         if images is not None and (titres_images is None or titre.startswith(titres_images)):
-            e = embed_image_deck(images, f"bloc{len(blocs) + 1}.png", titre, cartes_b,
-                                 {c: v for c, v in evo_de.items() if c in cartes_b}, profil, couleur)
+            e = embed_image_deck(images, f"bloc{len(blocs) + 1}.png", titre, cartes_b, slots_pour(cartes_b), profil, couleur)
             if e:
                 e["description"] = corps[:4000]
                 blocs.append(e)
@@ -1801,8 +1819,9 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
         sections.append("**⚠️ Points d'attention**\n" + "\n".join(f"• {n.capitalize()}" for n in notes))
     if changements:
         lig = []
+        sl_am = slots_pour(nouveau)
         for sortant, entrant in changements:
-            lig.append(f"🔁 {nom_carte(sortant)}{' (évolution retirée)' if sortant in evo_ids else ''} → **{nom_carte(entrant)}**")
+            lig.append(f"🔁 {nom_carte(sortant)}{' (évolution retirée)' if sortant in evo_ids else ''} → **{nom_carte(entrant)}{ {1: ' (Evo)', 2: ' (Héros)'}.get(sl_am.get(entrant, 0), '') }**")
         el_apres = elixir_moyen(nouveau, stats, profil)
         lien_am, ligne_am = version_et_lien(nouveau, mode, profil, stats, {c: v for c, v in evo_de.items() if c in nouveau}, tt)
         syn_am = lignes_synergie(nouveau, _SYN["data"], mode, lambda i: nom_carte(i, False))
@@ -1828,7 +1847,8 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
         if proche:
             lui = set(proche["cartes"])
             sortent = [nom_carte(i, False) for i in ids if i not in lui]
-            entrent = [nom_carte(i, False) for i in proche["cartes"] if i not in set(ids)]
+            sl_p = slots_pour(proche["cartes"])
+            entrent = [avec_forme(i, sl_p) for i in proche["cartes"] if i not in set(ids)]
             slots_p = [evo_de.get(i, 0) for i in proche["cartes"]]
             txt = (f"Le deck des meilleurs joueurs le plus proche du tien : `{100 * proche['w'] / proche['g']:.1f}%` de victoires "
                    f"sur {proche['g']} parties ({proche['communes']} cartes en commun)\n🔁 {', '.join(sortent)} → **{', '.join(entrent)}**")
@@ -1845,7 +1865,7 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
             lien_top, ligne_top = version_et_lien(top["cartes"], mode, profil, stats, evo_de, tt)
             bloc("🏆 Le mieux classé que tu peux jouer",
                  f"`{100 * top['w'] / top['g']:.1f}%` de victoires sur {top['g']} parties\n"
-                 + ", ".join(nom_carte(i, False) for i in top["cartes"])
+                 + ", ".join(avec_forme(i, slots_pour(top["cartes"])) for i in top["cartes"])
                  + ("\n⚠️ Retire ton évolution : " + ", ".join(nom_carte(i, False) for i in top["perdues"]) if top["perdues"] else "")
                  + "\n" + "\n".join(details(top["cartes"]))
                  + (f"\n{ligne_top}" if ligne_top else "") + f"\n[📥 Copier ce deck]({lien_top})", top["cartes"])
@@ -1856,7 +1876,8 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
                    "la version ci-dessous est modifiée (cartes que tu as au niveau 15-16), donc son estimation est la mienne, pas ce chiffre"]
             lui, moi = set(bm["cartes"]), set(ids)
             sortent = [nom_carte(i, False) for i in ids if i not in lui]
-            entrent = [nom_carte(i, False) for i in bm["cartes"] if i not in moi]
+            sl_b = slots_pour(bm["cartes"])
+            entrent = [avec_forme(i, sl_b) for i in bm["cartes"] if i not in moi]
             lig.append(f"🔁 {', '.join(sortent)} → **{', '.join(entrent)}**")
             if bm["perdues"]:
                 lig.append("⚠️ Retire ton évolution : " + ", ".join(nom_carte(i, False) for i in bm["perdues"]))
@@ -1901,7 +1922,7 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
     reste = 5800 - sum(len(e["title"]) + len(e.get("description", "")) for e in blocs) - len(titre_principal) - len(pied["text"]) - 60
     embed = {"title": titre_principal, "description": assembler(sections, max(1200, min(4000, reste))), "color": 3447003, "footer": pied}
     if images is not None:
-        avant = embed_image_deck(images, "deck.png", "🃏 Ton deck", ids, evo_de, profil) if titres_images is None else None
+        avant = embed_image_deck(images, "deck.png", "🃏 Ton deck", ids, {c: v for c, v in evo_de.items() if not est_champion(c, stats, profil)}, profil) if titres_images is None else None
         embed["_avant"] = [avant] if avant else []
         embed["_apres"] = blocs
         if blocs:                                # le pied de page va sur le dernier embed
