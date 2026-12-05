@@ -30,7 +30,11 @@ import datetime
 import requests
 from concurrent.futures import ThreadPoolExecutor
 
-import CartesImage as images_cartes   # image des 8 cartes (facultative : sans Pillow, le bot répond en texte)
+try:
+    import CartesImage as images_cartes   # image des 8 cartes (facultative)
+except ImportError:                       # fichier absent : on reste en texte
+    images_cartes = None
+    print("[Image] CartesImage.py introuvable : pas d'image.", file=sys.stderr)
 
 # ========================
 # 🔹 Réglages
@@ -1692,7 +1696,11 @@ def embed_image_deck(pieces, nom, titre, ids, evo_de, profil, couleur=3447003):
     if not png:
         return None
     pieces[nom] = png
-    return {"title": titre, "color": couleur, "image": {"url": f"attachment://{nom}"}}
+    moy = images_cartes.elixir_moyen(ids)
+    e = {"title": titre, "color": couleur, "image": {"url": f"attachment://{nom}"}}
+    if moy is not None:
+        e["description"] = f"💧 Élixir moyen : `{moy:.1f}`"
+    return e
 
 
 def construire_reponse(mode, decks, tag, devine, images=None):
@@ -1778,12 +1786,12 @@ def construire_reponse(mode, decks, tag, devine, images=None):
         lien_am, ligne_am = version_et_lien(nouveau, mode, profil, stats, {c: v for c, v in evo_de.items() if c in nouveau}, tt)
         sections.append("**🔧 Améliorations proposées**\n" + "\n".join(lig)
                         + f"\n📊 estimé `≈{100 * score:.1f}%` → `≈{100 * score_apres:.1f}%`"
-                        + f"\n⚡ élixir `{el_avant:.1f}` → `{el_apres:.1f}`"
+                        + f"\n💧 élixir `{el_avant:.1f}` → `{el_apres:.1f}`"
                         + (f"\n{ligne_am}" if ligne_am else "")
                         + f"\n[📥 Copier le deck amélioré]({lien_am})"
                         + ("" if profil else "\n-# Sans ton tag, je ne peux pas vérifier que tu possèdes ces cartes ni leur niveau."))
     else:
-        sections.append(f"**🔧 Améliorations** : rien de mieux à proposer{' avec tes cartes' if profil else ''} (⚡ élixir `{el_avant:.1f}`).")
+        sections.append(f"**🔧 Améliorations** : rien de mieux à proposer{' avec tes cartes' if profil else ''} (💧 élixir `{el_avant:.1f}`).")
         if mode in ("classe", "voie"):
             mv = meilleure_version(ids, evo_de, profil, stats, mode)
             actuel_evo = {c for c, v in evo_de.items() if v == 1}
@@ -1915,7 +1923,7 @@ def construire_embed_gdc(decks, autres, stats, p0, combats, profil, source, note
         el_av = elixir_moyen(ids_liste[k], stats, profil)
         el_ap = elixir_moyen(deck, stats, profil)
         note_av, note_ap = note_deck(ids_liste[k], stats, p0, profil), note_deck(deck, stats, p0, profil)
-        bloc = f"**Deck {k + 1}** · `≈{100 * note_av:.1f}%` → `≈{100 * note_ap:.1f}%` · ⚡ `{el_av:.1f}` → `{el_ap:.1f}`\n"
+        bloc = f"**Deck {k + 1}** · `≈{100 * note_av:.1f}%` → `≈{100 * note_ap:.1f}%` · 💧 `{el_av:.1f}` → `{el_ap:.1f}`\n"
         bloc += "\n".join(lignes) if lignes else "✅ inchangé"
         bloc += f"\n[📥 Copier le deck {k + 1}]({lien_deck_ordonne(deck, slots, decks[k][2], stats, profil)})"
         sections.append(bloc)
