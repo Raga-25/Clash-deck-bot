@@ -555,7 +555,7 @@ def evolution(tous, ancienne):
     if ancienne.get("fuite") is not None and len(fuites) >= MIN_DEPUIS:
         nv = sum(fuites) / len(fuites)
         sens = " · ✅ mieux" if nv <= ancienne["fuite"] - 0.3 else (" · ⚠️ pire" if nv >= ancienne["fuite"] + 0.3 else " · ≈ stable")
-        lignes.append(f"⚡ Élixir perdu : `{nv:.1f}` par combat (avant `{ancienne['fuite']:.1f}`){sens}")
+        lignes.append(f"💧 Élixir perdu : `{nv:.1f}` par combat (avant `{ancienne['fuite']:.1f}`){sens}")
     for plan, g0, w0 in (ancienne.get("plans") or []):
         if plan not in NOM_PLAN:
             continue
@@ -926,7 +926,7 @@ def analyse_historique(tous):
         pire = min(valides.items(), key=lambda x: x[1][1] / x[1][0])
         z = z_ecart(meilleur[1][0], meilleur[1][1], pire[1][0], pire[1][1])
         if z >= Z_TENDANCE and meilleur[1][1] / meilleur[1][0] - pire[1][1] / pire[1][0] >= 0.12:
-            lignes.append(f"⚡ Tu gagnes plus avec des {meilleur[0]} (`{pct(meilleur[1][1], meilleur[1][0])}`) "
+            lignes.append(f"💧 Tu gagnes plus avec des {meilleur[0]} (`{pct(meilleur[1][1], meilleur[1][0])}`) "
                           f"qu'avec des {pire[0]} (`{pct(pire[1][1], pire[1][0])}`){tendance(z)}")
     return lignes
 
@@ -972,8 +972,18 @@ def regrouper(embeds, limite=5800):
     return messages
 
 
+_PIECES = {}          # images {nom_fichier: octets} des embeds de la réponse en cours
+
+
+def pieces_du_groupe(groupe):
+    """Images à joindre à un message : celles que ses embeds citent (attachment://nom)."""
+    noms = {(e.get("image") or {}).get("url", "").replace("attachment://", "") for e in groupe}
+    return {n: _PIECES[n] for n in noms if n in _PIECES}
+
+
 def construire(tag):
     """Renvoie (texte_simple, [embeds])."""
+    _PIECES.clear()
     profil_brut = d.api_get(f"/players/{d.enc(tag)}")
     if not profil_brut:
         return f"Je ne trouve pas le joueur {tag}. Vérifie le tag (lettres et chiffres, sans espace).", []
@@ -1178,7 +1188,7 @@ def construire(tag):
             prio.ajouter("elixir", "**Élixir** : " + v("pose une carte dès que tu approches des 10 : un élixir perdu est un échange offert à l'adversaire.", "ne reste pas à 10 : joue une petite carte plutôt que de laisser déborder.", "une jauge pleine, c'est de l'élixir perdu : pose quelque chose avant d'y arriver."),
                          0.03 + min(0.03, max(0.0, el["moy"] - 1.5) * 0.02), el["n"])
         txt += f"\n-# Mesuré sur {el['n']} combats ; le jeu ne donne pas la durée d'un combat, un combat long et un combat court pèsent donc pareil."
-        sections2.append("**⚡ Gestion de l'élixir**\n" + txt)
+        sections2.append("**💧 Gestion de l'élixir**\n" + txt)
     txt = []
     if ti:
         (g1, w1), (g2, w2) = ti
@@ -1221,7 +1231,9 @@ def construire(tag):
         slots = [1 if (x.get("evolutionLevel") or 0) > 0 else 0 for x in dp["cartes"]]
         titre_deck = f"🔎 Ton deck principal ({d.MODES[mode]['nom']}, {dp['n']} combats, {pct(dp['v'], dp['n'])} de victoires)"
         try:
-            texte_deck, embed_deck = d.construire_reponse(mode, [(ids, slots, getattr(d, "TT_DEFAUT", 159000000))], tag, False)
+            # Images seulement pour « Deck proche » (🏅) et « Version bien montée » (💪) ; le reste de l'analyse reste en texte
+            texte_deck, embed_deck = d.construire_reponse(mode, [(ids, slots, getattr(d, "TT_DEFAUT", 159000000))], tag, False,
+                                                          images=_PIECES, titres_images=("🏅", "💪"))
         except Exception as e:                                       # l'analyse du deck ne doit pas bloquer le reste
             print(f"[Coach] analyse du deck impossible : {e}", file=sys.stderr)
             texte_deck, embed_deck = "L'analyse de ton deck n'a pas pu être faite cette fois-ci (le reste du rapport n'en dépend pas). Réessaie dans quelques minutes.", None
@@ -1229,7 +1241,12 @@ def construire(tag):
             embed_deck = dict(embed_deck)
             embed_deck["title"] = titre_deck
             embed_deck.pop("footer", None)
+            supplement = embed_deck.pop("_apres", [])
+            embed_deck.pop("_avant", None)
             embeds.append(embed_deck)
+            for e_sup in supplement:                                 # blocs « deck + image » placés juste après l'analyse
+                e_sup.pop("footer", None)
+                embeds.append(e_sup)
         elif texte_deck:
             embeds.append({"title": titre_deck, "color": 3447003, "description": texte_deck})
         try:
@@ -1355,15 +1372,14 @@ def repondre():
                 suite = groupes[1:]
             else:
                 corps["content"] = texte
-        code, _ = d.discord("POST", f"/channels/{d.CHANNEL_ID}/messages", json=corps)
+        code, _ = d.envoyer_reponse(corps, pieces_du_groupe(corps.get("embeds", [])))
         if code not in (200, 201):
             print(f"[ERREUR] Réponse non envoyée (code {code}).", file=sys.stderr)
             d.discord("DELETE", f"/channels/{d.CHANNEL_ID}/messages/{m['id']}/reactions/{d.COCHE}/@me")
             continue
         for groupe in suite:
             time.sleep(1)
-            c2, _ = d.discord("POST", f"/channels/{d.CHANNEL_ID}/messages",
-                              json={"embeds": groupe, "allowed_mentions": {"parse": []}})
+            c2, _ = d.envoyer_reponse({"embeds": groupe, "allowed_mentions": {"parse": []}}, pieces_du_groupe(groupe))
             if c2 not in (200, 201):
                 print(f"[ERREUR] Suite de la réponse non envoyée (code {c2}).", file=sys.stderr)
         print(f"Demande {m['id']} traitée.")
