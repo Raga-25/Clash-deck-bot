@@ -1699,7 +1699,7 @@ def embed_image_deck(pieces, nom, titre, ids, evo_de, profil, couleur=3447003):
     return {"title": titre, "color": couleur, "image": {"url": f"attachment://{nom}"}}
 
 
-def construire_reponse(mode, decks, tag, devine, images=None):
+def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None):
     """Renvoie (texte_simple, embed). Si `images` est un dict, on y range les images des decks {nom: octets} et l'embed
     porte en plus les clés "_avant" / "_apres" (listes d'embeds-images à placer avant / après lui, à retirer avant l'envoi)."""
     note_auto = None
@@ -1752,7 +1752,7 @@ def construire_reponse(mode, decks, tag, devine, images=None):
     def bloc(titre, corps, cartes_b, couleur=3447003):
         """Un bloc de l'analyse qui concerne un autre deck : embed avec l'image de ses 8 cartes si possible,
         sinon simple section de texte dans l'embed principal."""
-        if images is not None:
+        if images is not None and (titres_images is None or titre.startswith(titres_images)):
             e = embed_image_deck(images, f"bloc{len(blocs) + 1}.png", titre, cartes_b,
                                  {c: v for c, v in evo_de.items() if c in cartes_b}, profil, couleur)
             if e:
@@ -1901,7 +1901,7 @@ def construire_reponse(mode, decks, tag, devine, images=None):
     reste = 5800 - sum(len(e["title"]) + len(e.get("description", "")) for e in blocs) - len(titre_principal) - len(pied["text"]) - 60
     embed = {"title": titre_principal, "description": assembler(sections, max(1200, min(4000, reste))), "color": 3447003, "footer": pied}
     if images is not None:
-        avant = embed_image_deck(images, "deck.png", "🃏 Ton deck", ids, evo_de, profil)
+        avant = embed_image_deck(images, "deck.png", "🃏 Ton deck", ids, evo_de, profil) if titres_images is None else None
         embed["_avant"] = [avant] if avant else []
         embed["_apres"] = blocs
         if blocs:                                # le pied de page va sur le dernier embed
