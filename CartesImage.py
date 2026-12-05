@@ -26,6 +26,7 @@ HAUT_CARTE = 156
 MARGE = 4
 ECART = 6
 HAUT_BADGE = 40                          # place sous la carte pour le niveau
+LARGEUR_MOYENNE = 0                      # place à droite pour la goutte « élixir moyen »
 COLONNES = 8                             # 8 cartes sur une seule ligne
 
 _CATALOGUE = {}                          # id -> {"name", "elixir", "icon", "evo", "hero"}
@@ -116,7 +117,7 @@ def _goutte(dessin, x, y, r, texte):  # noqa
     """Goutte d'élixir rose avec le coût dedans, centrée en (x, y)."""
     dessin.polygon([(x, y - r * 1.75), (x - r * 0.92, y - r * 0.35), (x + r * 0.92, y - r * 0.35)], fill=(214, 38, 190, 255))
     dessin.ellipse([x - r, y - r, x + r, y + r], fill=(214, 38, 190, 255), outline=(255, 255, 255, 255), width=2)
-    police = _police(int(r * 1.3))
+    police = _police(int(r * (1.3 if len(str(texte)) <= 1 else 0.95)))
     dessin.text((x, y + 1), str(texte), font=police, fill=(255, 255, 255, 255), anchor="mm",
                 stroke_width=1, stroke_fill=(90, 10, 80, 255))
 
@@ -143,12 +144,23 @@ def _marque_forme(dessin, x, y, forme):
     dessin.text((x + l // 2, y + 12), texte, font=police, fill=(255, 255, 255, 255), anchor="mm")
 
 
-def bande(cartes, avec_niveau=False):
+def elixir_moyen(ids):
+    """Coût moyen en élixir des cartes (d'après le catalogue), ou None s'il manque des coûts."""
+    couts = [(_CATALOGUE.get(i) or {}).get("elixir") for i in ids]
+    couts = [c for c in couts if c]
+    return sum(couts) / len(couts) if len(couts) >= max(1, len(ids) - 1) else None
+
+
+def bande(cartes, avec_niveau=False, avec_moyenne=False):
     """Image PNG (octets) des cartes d'un deck, sur une seule ligne de 8, ou None si une image manque.
 
     cartes : liste de dicts {"id": int, "forme": 'n'|'e'|'h', "niveau": int|None}.
     Les cartes sont dessinées dans l'ordre donné, 4 par rangée. Fond transparent."""
-    if Image is None or not _CATALOGUE or not cartes:
+    if Image is None:
+        print("[Image] Pillow n'est pas installé (ajoute « pip install pillow » dans le workflow) : pas d'image.", file=sys.stderr)
+        return None
+    if not _CATALOGUE or not cartes:
+        print("[Image] catalogue des cartes vide : pas d'image.", file=sys.stderr)
         return None
 
     # Téléchargements en parallèle (le cache évite les doublons entre decks)
@@ -156,6 +168,7 @@ def bande(cartes, avec_niveau=False):
     for c in cartes:
         info = _CATALOGUE.get(c["id"])
         if not info:
+            print(f"[Image] carte {c['id']} absente du catalogue : pas d'image.", file=sys.stderr)
             return None
         url, utilisee = info["icon"], "n"
         if c.get("forme") == "e" and info.get("evo"):
@@ -166,11 +179,12 @@ def bande(cartes, avec_niveau=False):
     with ThreadPoolExecutor(max_workers=8) as ex:
         images = list(ex.map(lambda v: _ouvrir(v[0]), voulues))
     if any(im is None for im in images):
+        print("[Image] téléchargement d'une carte impossible : pas d'image.", file=sys.stderr)
         return None
 
     lignes = (len(cartes) + COLONNES - 1) // COLONNES
     haut_ligne = HAUT_CARTE + (HAUT_BADGE if avec_niveau else 0)
-    largeur = 2 * MARGE + COLONNES * LARGEUR_CARTE + (COLONNES - 1) * ECART
+    largeur = 2 * MARGE + COLONNES * LARGEUR_CARTE + (COLONNES - 1) * ECART + (118 if avec_moyenne else 0)
     hauteur = 2 * MARGE + lignes * haut_ligne + (lignes - 1) * ECART
     toile = Image.new("RGBA", (largeur, hauteur), (0, 0, 0, 0))
     dessin = ImageDraw.Draw(toile)
@@ -189,6 +203,12 @@ def bande(cartes, avec_niveau=False):
             _goutte(dessin, x + 20, y + 30, 16, info["elixir"])
         if avec_niveau and c.get("niveau"):
             _badge_niveau(dessin, x + LARGEUR_CARTE // 2, y + HAUT_CARTE + 3, int(c["niveau"]))
+
+    moyenne = elixir_moyen([c["id"] for c in cartes]) if avec_moyenne else None
+    if moyenne is not None:                  # grande goutte rose à droite : élixir moyen du deck
+        cx = largeur - MARGE - LARGEUR_MOYENNE // 2 + 6
+        _goutte(dessin, cx, MARGE + HAUT_CARTE // 2 + 10, 36, f"{moyenne:.1f}")
+        dessin.text((cx, MARGE + HAUT_CARTE // 2 + 62), "moy.", font=_police(20), fill=(230, 160, 225, 255), anchor="mm")
 
     sortie = io.BytesIO()
     toile.save(sortie, "PNG", optimize=True)
