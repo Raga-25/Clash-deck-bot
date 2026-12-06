@@ -71,9 +71,10 @@ MIN_PARTIES_CARTE = 100            # une carte doit avoir au moins 100 parties p
 LISSAGE = 100                      # lissage du winrate des cartes
 MAX_NIVEAUX_MANQUANTS = 3          # on ne conseille pas une carte à plus de 3 niveaux du max
 NB_CHANGEMENTS = 2                 # au plus 2 cartes changées
-GAIN_MINIMUM = 0.004               # gain estimé minimum (0,4 point) pour remplacer une carte très sous-niveau
+GAIN_MINIMUM = 0.003               # gain estimé minimum (0,4 point) pour remplacer une carte très sous-niveau
 EVO_PERTE = 0.01                 # retirer une carte en évolution coûte 1 point d'estimation du deck : il faut que le deck soit vraiment mieux
-GAIN_MINIMUM_NIVEAU_OK = 0.012     # pour remplacer une carte correctement montée : il faut un vrai gain (1,2 point), pas un détail
+GAIN_MINIMUM_NIVEAU_OK = 0.005     # pour remplacer une carte correctement montée : gain de 0,5 point sur le deck (≈ 4 points d'écart de winrate entre les deux cartes, la note est une moyenne sur 8 cartes)
+BONUS_FAIBLESSE = 0.004            # une faiblesse de structure corrigée (ex. défense aérienne fragile) vaut 0,4 point sur la note du deck
 PENALITE_NIVEAU = 0.008            # estimation : -0,8 point par niveau manquant et par carte (avant moyenne sur 8 cartes)
 PENALITE_NIVEAU_EXTRA = 0.006      # en plus, -0,6 point par niveau manquant au-delà de 4 (une carte très sous-niveau s'effondre)
 NIVEAUX_MANQUANTS_ALERTE = 4       # une carte à 4 niveaux ou plus du max est signalée « à monter »
@@ -900,9 +901,9 @@ def roles_compatibles(nom_a, nom_b):
     return any(sa in f and sb in f for f in FAMILLES_ROLES)
 
 
-PENALITE_FAMILLE = 0.004        # remplacer une carte par une autre famille du même rôle (ex. mêlée -> nuée) coûte ce malus
-PENALITE_ELIXIR_1 = 0.002       # un point d'élixir de plus que l'écart toléré
-PENALITE_ELIXIR_2 = 0.006       # deux points de plus ; au-delà, interdit
+PENALITE_FAMILLE = 0.002        # remplacer une carte par une autre famille du même rôle (ex. mêlée -> nuée) coûte ce malus
+PENALITE_ELIXIR_1 = 0.001       # un point d'élixir de plus que l'écart toléré
+PENALITE_ELIXIR_2 = 0.003       # deux points de plus ; au-delà, interdit
 
 
 # Cartes qui servent à défendre contre les airs : à dégâts de zone (nuées, Ballon accompagné) ou à dégâts ciblés (gros air seul)
@@ -910,8 +911,10 @@ ZONE_AIR = {"Arrows", "Fireball", "Lightning", "Poison", "Baby Dragon", "Wizard"
             "Minion Horde", "Electro Dragon", "Bats", "Skeleton Dragons", "Void"}
 CIBLE_AIR = {"Inferno Tower", "Inferno Dragon", "Tesla", "Musketeer", "Hunter", "Mega Minion", "Archers", "Firecracker", "Magic Archer",
              "Electro Wizard", "Dart Goblin", "Three Musketeers", "Archer Queen", "Little Prince", "Phoenix", "Zappies", "Princess"}
-PENALITE_ROLE = 0.006           # changer de rôle général quand c'est permis (troupe <-> bâtiment, ou carte qui comble une faiblesse)
-CORRIGE = {"air_zone": ZONE_AIR, "air_cible": CIBLE_AIR}        # faiblesses qu'une carte d'un autre rôle peut combler
+PENALITE_ROLE = 0.003           # changer de rôle général quand c'est permis (troupe <-> bâtiment, ou carte qui comble une faiblesse)
+CORRIGE = {"air_zone": ZONE_AIR, "air_cible": CIBLE_AIR}
+# défense aérienne fragile / unique : une carte solide (qui ne meurt pas à un petit sort) peut aussi la renforcer, même d'un autre rôle (FRAGILES_PETIT_SORT est défini plus bas, d'où le calcul à la demande)
+_CORRIGE_AIR_SOLIDE = None        # faiblesses qu'une carte d'un autre rôle peut combler
 
 
 def role_croise_permis(entrant, sortant, stats, ids):
@@ -927,6 +930,8 @@ def role_croise_permis(entrant, sortant, stats, ids):
     if ids is None:
         return False
     faiblesses = problemes_structure(ids, stats)
+    if ({"air_fragile", "air_peu"} & faiblesses) and a in ANTI_AIR and a not in FRAGILES_PETIT_SORT:
+        return True                     # défense aérienne fragile : une carte solide qui touche les airs peut la renforcer
     return any(k in faiblesses and a in CORRIGE[k] for k in CORRIGE)
 
 
@@ -1010,6 +1015,13 @@ def elixir_moyen(ids, stats, profil):
     return sum(couts) / len(couts) if couts else 0.0
 
 
+def bonus_structure(avant, apres, stats):
+    """Petit bonus quand le changement corrige une faiblesse de structure du deck (la note moyenne seule ne la voit pas)."""
+    graves = {"air_zone", "air_cible", "air_fragile", "air_peu"}
+    corrigees = (problemes_structure(avant, stats) & graves) - problemes_structure(apres, stats)
+    return BONUS_FAIBLESSE * len(corrigees)
+
+
 def ameliorer(ids, evo, stats, p0, profil, exclues=()):
     """Remplacements proposés : renvoie (nouveau_deck, [(sortant, entrant)]).
     On compare deux façons de faire : changer une carte puis une autre (glouton), ou les deux changements ensemble
@@ -1041,7 +1053,7 @@ def ameliorer(ids, evo, stats, p0, profil, exclues=()):
                 nouveau = glouton[:pos] + [entrant] + glouton[pos + 1:]
                 if not coherent_apres_changement(glouton, nouveau, stats):
                     continue
-                net = note_deck(nouveau, stats, p0, profil) - base - pen - (EVO_PERTE if evo_g[pos] else 0.0)
+                net = note_deck(nouveau, stats, p0, profil) - base - pen - (EVO_PERTE if evo_g[pos] else 0.0) + bonus_structure(glouton, nouveau, stats)
                 if net >= seuil(sortant) and (meilleur is None or net > meilleur[0]):
                     meilleur = (net, pos, sortant, entrant)
         if not meilleur:
@@ -1075,7 +1087,7 @@ def ameliorer(ids, evo, stats, p0, profil, exclues=()):
                 nouveau[pa], nouveau[pb] = ea, eb
                 if not coherent_apres_changement(cartes, nouveau, stats):
                     continue
-                net = (note_deck(nouveau, stats, p0, profil) - base - qa - qb - (EVO_PERTE if evo[pa] else 0.0) - (EVO_PERTE if evo[pb] else 0.0))
+                net = (note_deck(nouveau, stats, p0, profil) - base - qa - qb - (EVO_PERTE if evo[pa] else 0.0) - (EVO_PERTE if evo[pb] else 0.0) + bonus_structure(cartes, nouveau, stats))
                 if net >= seuil(sa) + seuil(sb) and (meilleure_paire is None or net > meilleure_paire[0]):
                     meilleure_paire = (net, nouveau, [(sa, ea), (sb, eb)])
         if meilleure_paire and meilleure_paire[0] > nets + 0.002:
