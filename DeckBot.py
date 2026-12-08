@@ -326,6 +326,7 @@ def joueurs_voie_complement(deja):
             vu = _vu_depuis_jours(m.get("lastSeen", ""))
             if m.get("tag") and m["tag"] not in deja and m.get("trophies", 0) >= TROPHEES_MIN_VOIE and vu is not None and vu <= ACTIF_JOURS_VOIE:
                 candidats.append(m["tag"])
+    candidats = list(dict.fromkeys(candidats))      # un joueur une seule fois
     random.shuffle(candidats)                       # un échantillon différent à chaque passage : on couvre peu à peu tout le monde
     print(f"[voie] {len(candidats)} joueurs actifs trouvés dans {len(clans)} clans, {min(len(candidats), NB_JOUEURS_VOIE_PLUS)} ajoutés.", file=sys.stderr)
     return candidats[:NB_JOUEURS_VOIE_PLUS]
