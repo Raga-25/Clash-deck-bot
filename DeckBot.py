@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import json
+import random
 import math
 import time
 import unicodedata
@@ -215,8 +216,8 @@ def api_get(path, params=None, tentatives=3):
     return None
 
 
-def joueurs_a_lire(mode):
-    """Tags des joueurs dont on lit les combats, pour un mode."""
+def _joueurs_a_lire_base(mode):
+    """Tags des joueurs dont on lit les combats, pour un mode (classements)."""
     if mode == "gdc":
         chemins = ["/locations/global/rankings/clanwars", f"/locations/{LOCALISATION_FRANCE}/rankings/clanwars"]
         clans = []
@@ -291,6 +292,55 @@ def sauver_donnees(mode, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     os.replace(tmp, chemin)
+
+
+NB_CLANS_VOIE = 60                 # clans de France dont on prend des membres pour la voie des trophées
+NB_JOUEURS_VOIE_PLUS = 350         # joueurs supplémentaires lus pour la voie des trophées
+TROPHEES_MIN_VOIE = 6500           # joueurs de la voie : assez de trophées pour des decks sérieux, sans être les tout premiers du Parcours
+ACTIF_JOURS_VOIE = 2               # joueurs vus depuis moins de 2 jours (sinon peu de combats récents)
+
+
+def _vu_depuis_jours(ts):
+    try:
+        d = datetime.datetime.strptime(str(ts)[:15], "%Y%m%dT%H%M%S").replace(tzinfo=datetime.timezone.utc)
+    except (ValueError, TypeError):
+        return None
+    return (maintenant_utc() - d).total_seconds() / 86400
+
+
+def joueurs_voie_complement(deja):
+    """Les meilleurs joueurs du classement jouent presque uniquement le Parcours des légendes : peu de combats de la voie des trophées.
+    On ajoute donc des joueurs actifs de bons clans de France (membres avec assez de trophées, vus récemment)."""
+    data = api_get(f"/locations/{LOCALISATION_FRANCE}/rankings/clans", {"limit": NB_CLANS_VOIE})
+    clans = [it["tag"] for it in ((data or {}).get("items") or []) if it.get("tag")]
+
+    def membres(tag):
+        d = api_get(f"/clans/{enc(tag)}/members")
+        return (d or {}).get("items") or []
+
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        listes = list(ex.map(membres, clans))
+    candidats = []
+    for liste in listes:
+        for m in liste:
+            vu = _vu_depuis_jours(m.get("lastSeen", ""))
+            if m.get("tag") and m["tag"] not in deja and m.get("trophies", 0) >= TROPHEES_MIN_VOIE and vu is not None and vu <= ACTIF_JOURS_VOIE:
+                candidats.append(m["tag"])
+    random.shuffle(candidats)                       # un échantillon différent à chaque passage : on couvre peu à peu tout le monde
+    print(f"[voie] {len(candidats)} joueurs actifs trouvés dans {len(clans)} clans, {min(len(candidats), NB_JOUEURS_VOIE_PLUS)} ajoutés.", file=sys.stderr)
+    return candidats[:NB_JOUEURS_VOIE_PLUS]
+
+
+def joueurs_a_lire(mode):
+    """Tags des joueurs dont on lit les combats, pour un mode."""
+    base = _joueurs_a_lire_base(mode)
+    if mode != "voie":
+        return base
+    try:
+        return base + joueurs_voie_complement(set(base))
+    except Exception as e:                          # le complément est un plus : en cas d'échec on garde le classement seul
+        print(f"[voie] complément de joueurs indisponible : {e}", file=sys.stderr)
+        return base
 
 
 def collecter(mode, tags, data, paires=None):
