@@ -44,8 +44,14 @@ jobs:
           if [ -d historique ]; then git add historique; fi
           if ! git diff --cached --quiet; then
             git commit -m "Historique des combats (coach)"
-            for i in 1 2 3; do
-              git pull --rebase && git push && break
-              sleep 5
+            ok=0
+            for essai in 1 2 3 4 5; do
+              if git pull --rebase origin "$GITHUB_REF_NAME" && git push; then ok=1; break; fi
+              git rebase --abort 2>/dev/null || true
+              sleep $((essai * 5))
             done
+            if [ "$ok" != 1 ]; then
+              echo "::error::Sauvegarde impossible après 5 essais : les données de ce passage ne sont pas enregistrées."
+              exit 1
+            fi
           fi
