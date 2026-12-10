@@ -188,7 +188,7 @@ def _cartes_depuis_txt(txt, table):
         i, niv, mx, f = (int(x) for x in bloc.split("."))
         nom, el = table.get(str(i), ["?", 0])
         res.append({"id": i, "name": nom, "level": niv, "maxLevel": mx, "elixirCost": el,
-                    "evolutionLevel": 1 if f == 1 else 0, "forme": f})
+                    "evolutionLevel": f, "forme": f})        # 0 normale, 1 évolution, 2 héros (codage de l'API)
     return res
 
 
@@ -1228,7 +1228,7 @@ def construire(tag):
     stats, p0 = None, 0.5
     if mode and dp:
         ids = [x["id"] for x in dp["cartes"]]
-        slots = [1 if (x.get("evolutionLevel") or 0) > 0 else 0 for x in dp["cartes"]]
+        slots = [d.slot_carte(x) for x in dp["cartes"]]
         titre_deck = f"🔎 Ton deck principal ({d.MODES[mode]['nom']}, {dp['n']} combats, {pct(dp['v'], dp['n'])} de victoires)"
         try:
             # Images seulement pour « Deck proche » (🏅) et « Version bien montée » (💪) ; le reste de l'analyse reste en texte
@@ -1268,8 +1268,8 @@ def construire(tag):
             prio.ajouter("niveaux", "**Niveaux** : " + v(f"monte d'abord {montees[0][1]} (niv. {montees[0][2]}/16), c'est la carte de ton deck qui te coûte le plus en puissance.", f"commence par {montees[0][1]} (niv. {montees[0][2]}/16) : c'est ta carte la plus en retard.", f"{montees[0][1]} (niv. {montees[0][2]}/16) est ta priorité : le plus gros gain de puissance."),
                          min(0.04, 0.006 * montees[0][3]), 20)
         ids_dp = [x["id"] for x in dp["cartes"]] if dp else []
-        evo_dp = [(x.get("evolutionLevel") or 0) > 0 for x in dp["cartes"]] if dp else []
-        slots_dp = [1 if e else 0 for e in evo_dp]
+        slots_dp = [d.slot_carte(x) for x in dp["cartes"]] if dp else []
+        evo_dp = [s > 0 for s in slots_dp]
         if fortes:
             sections4.append("**💎 Cartes fortes que tu possèdes sans les jouer** : "
                              + ", ".join(f"{n} (niv. {niv}/16, `{100 * wr:.1f}%`)" for _, n, niv, wr, _ in fortes))
