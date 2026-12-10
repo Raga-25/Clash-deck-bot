@@ -401,11 +401,28 @@ K_FORME = 100            # lissage : l'écart observé compte pour n / (n + 100)
 
 def forme_carte(c):
     """'e' = jouée en évolution, 'h' = en héros, 'n' = normale (d'après les champs de la carte dans le combat)."""
-    if (c.get("evolutionLevel") or 0) > 0:
+    niveau = c.get("evolutionLevel") or 0
+    if niveau == 2:
+        return "h"        # l'API note evolutionLevel : 1 = évolution, 2 = héros (vérifié sur des combats réels)
+    if niveau > 0:
         return "e"
     if any("hero" in k.lower() and not isinstance(v, (dict, list)) and v for k, v in c.items()):
         return "h"
     return "n"
+
+
+def slot_carte(c):
+    """Code « slots » du lien de copie de deck : 0 carte normale, 1 évolution, 2 héros (d'après evolutionLevel d'un combat)."""
+    return {"e": 1, "h": 2}.get(forme_carte(c), 0)
+
+
+def evolution_debloquee(c):
+    """Profil : evolutionLevel 1 = évolution débloquée, 2 = héros, 3 = les deux."""
+    return (c.get("evolutionLevel") or 0) in (1, 3)
+
+
+def hero_debloque(c):
+    return (c.get("evolutionLevel") or 0) in (2, 3)
 
 
 def compter_formes(jour, mode, cartes, victoire):
@@ -1275,7 +1292,7 @@ def decks_recents(tag, mode):
         ids = [c["id"] for c in cartes]
         if len(ids) != 8 or len(set(ids)) != 8:
             continue
-        e = vus.setdefault(tuple(sorted(ids)), {"ids": ids, "slots": [1 if (c.get("evolutionLevel") or 0) > 0 else 0 for c in cartes],
+        e = vus.setdefault(tuple(sorted(ids)), {"ids": ids, "slots": [slot_carte(c) for c in cartes],
                                                 "n": 0, "rang": rang})
         e["n"] += 1
     return sorted(vus.values(), key=lambda e: (-e["n"], e["rang"]))
@@ -1541,7 +1558,7 @@ def delta_forme(agg, cid, f):
 
 
 def evolution_possedee(cid, profil, slots_user):
-    if profil and cid in profil and (profil[cid].get("evolutionLevel") or 0) > 0:
+    if profil and cid in profil and evolution_debloquee(profil[cid]):
         return True
     return slots_user.get(cid) == 1
 
@@ -1550,6 +1567,8 @@ def hero_possede(cid, profil, slots_user):
     if slots_user.get(cid) == 2:
         return True
     c = (profil or {}).get(cid) or {}
+    if hero_debloque(c):
+        return True
     return any("hero" in k.lower() and not isinstance(v, (dict, list)) and v for k, v in c.items())
 
 
@@ -1557,7 +1576,7 @@ def formes_non_possedees(ids, slots, profil):
     """Cartes que tu joues en évolution alors que ton profil n'indique pas que tu l'as (seulement si le profil donne l'info)."""
     if not profil or not any("evolutionLevel" in c for c in profil.values()):
         return []
-    return [i for p, i in enumerate(ids) if slots[p] == 1 and i in profil and not (profil[i].get("evolutionLevel") or 0) > 0]
+    return [i for p, i in enumerate(ids) if slots[p] == 1 and i in profil and not evolution_debloquee(profil[i])]
 
 
 def meilleure_version(cartes, slots_user, profil, stats, mode):
