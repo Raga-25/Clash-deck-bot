@@ -96,6 +96,10 @@ LISSAGE_SYNERGIE = 300             # plus la paire a de parties, moins on la rap
 POIDS_SYNERGIE = 0.25              # poids de la synergie dans l'estimation d'un deck (les 28 paires d'un même bon deck gagnent toutes : on ne les additionne pas en plein)
 PLAFOND_PAIRE = 0.03               # une paire ne compte jamais pour plus de 3 points
 PLAFOND_BONUS = 0.03               # et la synergie totale d'un deck ne dépasse pas 3 points
+MIN_PARTIES_PAIRE_FORME = 80       # une paire « avec formes » (ex. Chevalier héros + Mega Chevalier évo) : au moins 80 parties (tous modes)
+MIN_PARTIES_PAIRE_FORME_MODE = 30  # et 30 parties pour avoir sa propre valeur dans un mode
+MIN_PARTIES_HORS_PAIRE_FORME = 20  # parties de chaque variante hors de la paire pour juger l'écart
+MIN_PARTIES_DECK_FORME = 15        # un deck avec ses formes exactes (mêmes évolutions / héros) : au moins 15 parties pour être cité
 SEUIL_CITATION = 0.005             # une paire n'est citée que si elle pèse au moins 0,5 point
 
 CARTES_VICTOIRE = {
@@ -384,7 +388,8 @@ def collecter(mode, tags, data, paires=None):
                 e[1] += 1 if c1 > c2 else 0
                 data["cards"][str(c["id"])] = [c.get("name", "?"), c.get("elixirCost") or 0]
             if paires is not None:
-                compter_paires(paires, jour, mode, sorted(c["id"] for c in cartes), c1 > c2)
+                compter_paires(paires, jour, mode, sorted(c["id"] for c in cartes), c1 > c2,
+                               {c["id"]: forme_carte(c) for c in cartes})
                 compter_duel(jour, mode, cartes, adv.get("cards") or [], c1 > c2)
                 compter_formes(jour, mode, cartes, c1 > c2)
             nouveaux += 1
@@ -457,6 +462,24 @@ def compter_duel(jour, mode, moi, adv, victoire):
 
 
 _DECKS_DU_JOUR = {}      # decks vus pendant cette collecte : jour -> mode -> "id,id,..." -> [parties, victoires]
+_DECKS_FORMES_DU_JOUR = {}   # idem avec les formes : "id,idE,idH,..." (e = évolution, h = héros ; rien = normale)
+
+
+def cle_deck_formes(ids, formes):
+    """Clé d'un deck avec ses formes : cartes triées, suffixe e / h pour une évolution / un héros (ex. '26000000e,26000001')."""
+    return ",".join(f"{i}{(formes or {}).get(i, 'n') if (formes or {}).get(i, 'n') != 'n' else ''}" for i in sorted(ids))
+
+
+def lire_cle_deck_formes(cle):
+    """Inverse de cle_deck_formes : renvoie (ids triés, {id: 'e'|'h'} pour les cartes non normales)."""
+    ids, formes = [], {}
+    for t in cle.split(","):
+        if t and t[-1] in "eh":
+            ids.append(int(t[:-1]))
+            formes[int(t[:-1])] = t[-1]
+        else:
+            ids.append(int(t))
+    return ids, formes
 
 
 def charger_decks():
@@ -468,6 +491,7 @@ def charger_decks():
     data.setdefault("days", {})
     data.setdefault("duels", {})
     data.setdefault("formes", {})
+    data.setdefault("decks_formes", {})
     return data
 
 
@@ -482,6 +506,14 @@ def sauver_decks():
                 e[0] += g
                 e[1] += w
     _DECKS_DU_JOUR.clear()
+    for jour, modes in _DECKS_FORMES_DU_JOUR.items():
+        for mode, decks in modes.items():
+            cible = data["decks_formes"].setdefault(jour, {}).setdefault(mode, {})
+            for cle, (g, w) in decks.items():
+                e = cible.setdefault(cle, [0, 0])
+                e[0] += g
+                e[1] += w
+    _DECKS_FORMES_DU_JOUR.clear()
     for jour, modes in _DUELS_DU_JOUR.items():
         for mode, mes in modes.items():
             for a, advs in mes.items():
@@ -509,6 +541,12 @@ def sauver_decks():
         del data["duels"][jour]
     for jour in [j for j in data["formes"] if j < limite]:
         del data["formes"][jour]
+    for jour in [j for j in data["decks_formes"] if j < limite]:
+        del data["decks_formes"][jour]
+    for jour, modes in data["decks_formes"].items():
+        if jour < allege:
+            for mode in modes:
+                modes[mode] = {k: v for k, v in modes[mode].items() if v[0] >= 2}
     for jour, modes in data["days"].items():
         if jour < allege:
             for mode in modes:
@@ -682,14 +720,30 @@ def deck_proche(ids, mode, profil, evo_ids=frozenset()):
     return max(jouables, key=lambda c: (c["score"], c["communes"])), decks.get(cle_moi)
 
 
-def compter_paires(paires, jour, mode, ids, victoire):
-    """Ajoute un combat aux compteurs : cartes seules et 28 paires de cartes du deck."""
+def variante(i, formes):
+    """'26000000:e' : une carte et sa forme (n = normale, e = évolution, h = héros)."""
+    return f"{i}:{(formes or {}).get(i, 'n')}"
+
+
+def cle_paire_formes(a, b, formes):
+    """Clé d'une paire avec les formes : cartes triées par identifiant (ex. '26000000:h-26000001:e')."""
+    a, b = min(a, b), max(a, b)
+    return f"{variante(a, formes)}-{variante(b, formes)}"
+
+
+def compter_paires(paires, jour, mode, ids, victoire, formes=None):
+    """Ajoute un combat aux compteurs : cartes seules et 28 paires de cartes du deck.
+    Avec `formes` ({id: 'n'|'e'|'h'}), compte aussi les variantes non normales (« cf ») et les paires qui en contiennent (« pf »)."""
     m = paires["days"].setdefault(jour, {}).setdefault(mode, {"b": 0, "w": 0, "c": {}, "p": {}})
     v = 1 if victoire else 0
     if mode in ("classe", "voie"):
         e = _DECKS_DU_JOUR.setdefault(jour, {}).setdefault(mode, {}).setdefault(",".join(str(i) for i in sorted(ids)), [0, 0])
         e[0] += 1
         e[1] += v
+        if formes is not None:
+            e = _DECKS_FORMES_DU_JOUR.setdefault(jour, {}).setdefault(mode, {}).setdefault(cle_deck_formes(ids, formes), [0, 0])
+            e[0] += 1
+            e[1] += v
     m["b"] += 1
     m["w"] += v
     for i, a in enumerate(ids):
@@ -700,6 +754,16 @@ def compter_paires(paires, jour, mode, ids, victoire):
             e = m["p"].setdefault(f"{a}-{b}", [0, 0])
             e[0] += 1
             e[1] += v
+            if formes is not None and (formes.get(a, "n") != "n" or formes.get(b, "n") != "n"):
+                e = m.setdefault("pf", {}).setdefault(cle_paire_formes(a, b, formes), [0, 0])
+                e[0] += 1
+                e[1] += v
+    if formes is not None:
+        for a in ids:
+            if formes.get(a, "n") != "n":
+                e = m.setdefault("cf", {}).setdefault(variante(a, formes), [0, 0])
+                e[0] += 1
+                e[1] += v
 
 
 def charger_paires(strict=False):
@@ -738,6 +802,8 @@ def nettoyer_paires(paires, aujourdhui):
             continue
         for m in modes.values():
             m["p"] = {k: v for k, v in m["p"].items() if v[0] >= 2}
+            if "pf" in m:
+                m["pf"] = {k: v for k, v in m["pf"].items() if v[0] >= 2}
 
 
 def _somme(paires, modes):
@@ -783,6 +849,85 @@ def _lifts(b, w, cartes, duos, minimum):
     return res
 
 
+def _somme_formes(paires, modes):
+    """Additionne les variantes de cartes (« cf ») et les paires avec formes (« pf ») sur la fenêtre."""
+    cf, pf = {}, {}
+    for jour in paires["days"].values():
+        for nom, m in jour.items():
+            if nom not in modes:
+                continue
+            for src, dst in ((m.get("cf") or {}, cf), (m.get("pf") or {}, pf)):
+                for k, (g, v) in src.items():
+                    e = dst.setdefault(k, [0, 0])
+                    e[0] += g
+                    e[1] += v
+    return cf, pf
+
+
+def _lifts_formes(b, w, cartes, cf, pf, minimum):
+    """Comme _lifts, mais pour des variantes de cartes : écart de la paire (ex. Chevalier héros + Mega Chevalier évo)
+    par rapport à ce qu'on attend de chaque variante jouée hors de cette paire. Une carte normale = ses parties moins ses variantes."""
+    if b == 0:
+        return {}
+    p0 = w / b
+
+    def variante_stats(i, f):
+        if f != "n":
+            return cf.get(f"{i}:{f}")
+        tot = cartes.get(str(i))
+        if not tot:
+            return None
+        g, v = tot
+        for ff in ("e", "h"):
+            x = cf.get(f"{i}:{ff}")
+            if x:
+                g -= x[0]
+                v -= x[1]
+        return [g, v]
+
+    res = {}
+    for k, (g, v) in pf.items():
+        if g < minimum:
+            continue
+        (a, fa), (c, fc) = (t.split(":") for t in k.split("-"))
+        sa, sc = variante_stats(a, fa), variante_stats(c, fc)
+        if not sa or not sc:
+            continue
+        ga, gc = sa[0] - g, sc[0] - g
+        if ga < MIN_PARTIES_HORS_PAIRE_FORME or gc < MIN_PARTIES_HORS_PAIRE_FORME:
+            continue
+        attendu = (sa[1] - v) / ga + (sc[1] - v) / gc - p0
+        res[k] = (g, v / g - attendu)
+    return res
+
+
+def calculer_synergies_formes(paires, glob, modes_base):
+    """Synergie de chaque paire AVEC formes. Chaque valeur est rapprochée de la synergie de la paire sans forme
+    (celle du mode, sinon la globale) quand elle a peu de parties : sans assez de données, on retombe sur l'ancien calcul."""
+    tous = set(MODES)
+    b, w, cartes, _ = _somme(paires, tous)
+    cf, pf = _somme_formes(paires, tous)
+
+    def base(k):
+        a, c = (t.split(":")[0] for t in k.split("-"))
+        return f"{a}-{c}"
+
+    gl = {}
+    for k, (g, brut) in _lifts_formes(b, w, cartes, cf, pf, MIN_PARTIES_PAIRE_FORME).items():
+        ref = glob.get(base(k), 0.0)
+        gl[k] = round((brut * g + LISSAGE_SYNERGIE * ref) / (g + LISSAGE_SYNERGIE), 4)
+    par_mode = {}
+    for nom in MODES:
+        bm, wm, cm, _ = _somme(paires, {nom})
+        cfm, pfm = _somme_formes(paires, {nom})
+        res = {}
+        for k, (g, brut) in _lifts_formes(bm, wm, cm, cfm, pfm, MIN_PARTIES_PAIRE_FORME_MODE).items():
+            ref = modes_base.get(nom, {}).get(base(k), glob.get(base(k), 0.0))
+            res[k] = round((brut * g + LISSAGE_SYNERGIE * ref) / (g + LISSAGE_SYNERGIE), 4)
+        par_mode[nom] = res
+    return {"global": gl, "modes": par_mode}
+
+
 def calculer_synergies(paires):
     """Synergie de chaque paire fréquente : globale (tous modes) et propre à chaque mode.
     La valeur de chaque mode est rapprochée de la valeur globale quand elle a peu de parties."""
@@ -799,8 +944,9 @@ def calculer_synergies(paires):
             ref = glob.get(k, 0.0)
             res[k] = round((brut * g + LISSAGE_SYNERGIE * ref) / (g + LISSAGE_SYNERGIE), 4)
         modes[nom] = res
-    return {"version": 1, "ts": maintenant_utc().isoformat(), "fenetre_jours": FENETRE_PAIRES_JOURS,
-            "combats": b, "global": {k: round(v, 4) for k, v in glob.items()}, "modes": modes}
+    glob = {k: round(v, 4) for k, v in glob.items()}
+    return {"version": 2, "ts": maintenant_utc().isoformat(), "fenetre_jours": FENETRE_PAIRES_JOURS,
+            "combats": b, "global": glob, "modes": modes, "formes": calculer_synergies_formes(paires, glob, modes)}
 
 
 def commande_synergies():
@@ -812,7 +958,9 @@ def commande_synergies():
         json.dump(syn, f, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     os.replace(tmp, chemin)
     print(f"Synergies : {syn['combats']} combats, {len(syn['global'])} paires globales, "
-          + ", ".join(f"{m} {len(v)}" for m, v in syn["modes"].items()))
+          + ", ".join(f"{m} {len(v)}" for m, v in syn["modes"].items())
+          + f" · paires avec formes : {len(syn['formes']['global'])} globales, "
+          + ", ".join(f"{m} {len(v)}" for m, v in syn["formes"]["modes"].items()))
 
 
 _SYN = {"data": None, "mode": None}
@@ -831,37 +979,55 @@ def definir_synergies(mode):
     _SYN["data"], _SYN["mode"] = charger_synergies(), mode
 
 
-def synergie_paire(a, b, syn, mode):
+def synergie_paire(a, b, syn, mode, formes=None):
+    """Synergie de la paire. Avec `formes` ({id: 'n'|'e'|'h'}) et une carte non normale, on prend d'abord la valeur de la paire
+    avec ces formes (mode, puis globale) ; sans donnée sur cette variante, on retombe sur la paire sans forme."""
     if not syn:
         return 0.0
+    if formes and (formes.get(a, "n") != "n" or formes.get(b, "n") != "n"):
+        kf = cle_paire_formes(a, b, formes)
+        sf = syn.get("formes") or {}
+        v = (sf.get("modes") or {}).get(mode, {}).get(kf)
+        if v is None:
+            v = (sf.get("global") or {}).get(kf)
+        if v is not None:
+            return v
     k = f"{min(a, b)}-{max(a, b)}"
     v = (syn.get("modes") or {}).get(mode, {}).get(k)
     return v if v is not None else (syn.get("global") or {}).get(k, 0.0)
 
 
-def bonus_synergie(ids, syn, mode):
+def bonus_synergie(ids, syn, mode, formes=None):
     """Effet des paires sur le winrate estimé du deck (même échelle qu'une moyenne de 8 cartes)."""
     if not syn:
         return 0.0
     ids = list(ids)
-    total = sum(max(-PLAFOND_PAIRE, min(PLAFOND_PAIRE, synergie_paire(ids[i], ids[j], syn, mode)))
+    total = sum(max(-PLAFOND_PAIRE, min(PLAFOND_PAIRE, synergie_paire(ids[i], ids[j], syn, mode, formes)))
                 for i in range(len(ids)) for j in range(i + 1, len(ids)))
     return max(-PLAFOND_BONUS, min(PLAFOND_BONUS, POIDS_SYNERGIE * total / len(ids)))
 
 
-def lignes_synergie(ids, syn, mode, nom):
-    """Meilleure et pire paire du deck, si elles pèsent assez."""
+ETIQUETTE_FORME = {"e": " (Evo)", "h": " (Héros)"}
+
+
+def lignes_synergie(ids, syn, mode, nom, formes=None):
+    """Meilleure et pire paire du deck, si elles pèsent assez. Avec `formes`, la forme jouée (Evo / Héros) est précisée."""
     if not syn:
         return []
-    paires = sorted(((synergie_paire(ids[i], ids[j], syn, mode), ids[i], ids[j])
+    f = formes or {}
+
+    def libelle(i):
+        return nom(i) + ETIQUETTE_FORME.get(f.get(i, "n"), "")
+
+    paires = sorted(((synergie_paire(ids[i], ids[j], syn, mode, f), ids[i], ids[j])
                      for i in range(len(ids)) for j in range(i + 1, len(ids))), key=lambda x: x[0])
     res = []
     if paires and paires[-1][0] >= SEUIL_CITATION:
         v, a, b = paires[-1]
-        res.append(f"✨ Bonne synergie : {nom(a)} + {nom(b)} (écart observé chez les meilleurs pour cette paire : `{100 * min(v, PLAFOND_PAIRE):+.1f}` pt ; son effet direct sur la note du deck est bien plus petit)")
+        res.append(f"✨ Bonne synergie : {libelle(a)} + {libelle(b)} (écart observé chez les meilleurs pour cette paire : `{100 * min(v, PLAFOND_PAIRE):+.1f}` pt ; son effet direct sur la note du deck est bien plus petit)")
     if paires and paires[0][0] <= -SEUIL_CITATION:
         v, a, b = paires[0]
-        res.append(f"⚠️ Paire qui sous-performe : {nom(a)} + {nom(b)} (écart observé chez les meilleurs pour cette paire : `{100 * max(v, -PLAFOND_PAIRE):+.1f}` pt ; son effet direct sur la note du deck est bien plus petit)")
+        res.append(f"⚠️ Paire qui sous-performe : {libelle(a)} + {libelle(b)} (écart observé chez les meilleurs pour cette paire : `{100 * max(v, -PLAFOND_PAIRE):+.1f}` pt ; son effet direct sur la note du deck est bien plus petit)")
     return res
 
 
@@ -1613,9 +1779,28 @@ def meilleure_version(cartes, slots_user, profil, stats, mode):
                     if meilleur is None or total > meilleur[0] + 1e-9:
                         meilleur = (total, list(evo), forces + list(hero), donnees)
     total, evo, hero, donnees = meilleur
+    observe = None
+    if mode in ("classe", "voie"):
+        # Winrate réel de ce deck selon ses formes : on prend la combinaison la mieux classée chez les meilleurs
+        # (au moins 15 parties, que tu possèdes dans ces formes) ; sinon on garde le choix carte par carte ci-dessus.
+        meilleur_obs = None
+        for cfg, (g, w) in configs_observees(cartes, mode, ignorer=set(forces)).items():
+            e_ = [c for c, f in cfg if f == "e"]
+            h_ = [c for c, f in cfg if f == "h"]
+            if g < MIN_PARTIES_DECK_FORME or len(e_) > 2 or len(h_) + len(forces) > 2:
+                continue
+            if any(c not in evo_ok for c in e_) or any(c not in hero_ok for c in h_):
+                continue
+            sc = _wilson(g, w)
+            if meilleur_obs is None or sc > meilleur_obs[0]:
+                meilleur_obs = (sc, e_, h_, g, w)
+        if meilleur_obs:
+            _, e_, h_, g, w = meilleur_obs
+            observe = {"g": g, "w": w}
+            evo, hero, donnees = e_, forces + h_, True
     sl = {c: 1 for c in evo}
     sl.update({c: 2 for c in hero})
-    return {"slots": sl, "evo": evo, "hero": hero, "gain": total, "donnees": donnees}
+    return {"slots": sl, "evo": evo, "hero": hero, "gain": total, "donnees": donnees, "observe": observe}
 
 
 def version_et_lien(cartes, mode, profil, stats, evo_de, tt):
@@ -1631,6 +1816,9 @@ def version_et_lien(cartes, mode, profil, stats, evo_de, tt):
         if mv["hero"]:
             morceaux.append("héros " + " + ".join(nom_fr(stats[c]["name"]) if c in stats else str(c) for c in mv["hero"]))
         ligne = "✨ Meilleure version : " + " · ".join(morceaux)
+        if mv.get("observe"):
+            o = mv["observe"]
+            ligne += f" (`{100 * o['w'] / o['g']:.1f}%` sur {o['g']} parties chez les meilleurs)"
     return lien, ligne
 
 
@@ -1713,6 +1901,35 @@ def assembler(sections, limite=4000):
 MIN_PARTIES_DECK_FIABLE = 30      # au moins 30 parties du deck complet pour que sa confiance soit « élevée »
 
 
+def configs_observees(cartes, mode, ignorer=()):
+    """Pour exactement ces 8 cartes : chaque combinaison de formes vue chez les meilleurs -> [parties, victoires].
+    Les formes des cartes de `ignorer` (champions, toujours en héros) ne comptent pas."""
+    cle = set(cartes)
+    res = {}
+    for jour in charger_decks().get("decks_formes", {}).values():
+        for k, (g, w) in (jour.get(mode) or {}).items():
+            ids, f = lire_cle_deck_formes(k)
+            if set(ids) != cle:
+                continue
+            cfg = tuple(sorted((c, x) for c, x in f.items() if c not in ignorer))
+            e = res.setdefault(cfg, [0, 0])
+            e[0] += g
+            e[1] += w
+    return res
+
+
+def forme_deck_observee(ids, formes, mode):
+    """Ton deck avec EXACTEMENT tes évolutions et héros, chez les meilleurs : {"g","w","bas","haut"} ou None (moins de 15 parties)."""
+    if mode not in ("classe", "voie") or formes is None:
+        return None
+    cfg = tuple(sorted((c, f) for c, f in formes.items() if c in set(ids) and f != "n"))
+    g, w = configs_observees(ids, mode).get(cfg, [0, 0])
+    if g < MIN_PARTIES_DECK_FORME:
+        return None
+    bas, haut = _wilson_bornes(g, w)
+    return {"g": g, "w": w, "bas": bas, "haut": haut}
+
+
 def stats_deck_complet(ids, mode):
     """Ce que les meilleurs joueurs ont VRAIMENT obtenu avec ce deck de 8 cartes (pas une déduction à partir des cartes).
     Renvoie None si le mode n'a pas ces données (guerre) ou si le deck n'a jamais été vu, sinon
@@ -1751,6 +1968,19 @@ def niveau_confiance(ids, stats, combats, deck=None):
             and deck["g"] >= MIN_PARTIES_DECK_FIABLE and deck["haut"] - deck["bas"] <= 0.30):
         return "élevée"
     return "moyenne"
+
+
+def ligne_forme_deck(fd):
+    """Une ligne sur le deck avec ses formes exactes (évolutions / héros), ou chaîne vide."""
+    if not fd:
+        return ""
+    return (f"avec tes évolutions / héros exacts : `{100 * fd['w'] / fd['g']:.1f}%` sur {fd['g']} parties "
+            f"(intervalle `{100 * fd['bas']:.0f}`–`{100 * fd['haut']:.0f}%`)")
+
+
+def formes_de(slots):
+    """{id: slot 0/1/2} -> {id: 'n'/'e'/'h'}."""
+    return {c: {1: "e", 2: "h"}.get(v, "n") for c, v in (slots or {}).items()}
 
 
 def ligne_confiance_deck(deck, mode):
@@ -1817,6 +2047,8 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
     absentes = [i for i in ids if profil and i not in profil]
     score = note_deck(ids, stats, p0, profil)
     deck_complet = stats_deck_complet(ids, mode)
+    formes_moi = formes_de({i: slots[p] for p, i in enumerate(ids) if not est_champion(i, stats, profil)})
+    deck_forme = forme_deck_observee(ids, formes_moi, mode)
     el_avant = elixir_moyen(ids, stats, profil)
     evo_de = {i: slots[p] for p, i in enumerate(ids)}
     evo_ids = {i for i, v in evo_de.items() if v}          # tes évolutions : retirées seulement si le deck est nettement mieux sans
@@ -1867,7 +2099,7 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
         if avec_estime:
             l.append(f"📊 estimé `≈{100 * note_deck(cartes_b, stats, p0, profil):.1f}%`")
         l.append(f"💧 élixir moyen `{elixir_moyen(cartes_b, stats, profil):.1f}`")
-        syn = lignes_synergie(cartes_b, _SYN["data"], mode, lambda i: nom_carte(i, False))
+        syn = lignes_synergie(cartes_b, _SYN["data"], mode, lambda i: nom_carte(i, False), formes_de(slots_pour(cartes_b)))
         if syn:
             l.append("🔗 **Synergies**\n" + "\n".join(syn))
         return l
@@ -1882,6 +2114,7 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
     sections = [f"**{etiquette(score, p0)}** · winrate estimé `≈{100 * score:.1f}%` "
                 f"(moyenne du mode : `{100 * p0:.1f}%`)\n💧 Élixir moyen : `{el_avant:.1f}`\n-# {combats} combats analysés · {nom_mode} · confiance {niveau_confiance(ids, stats, combats, deck_complet)}"
                 + f"\n-# {ligne_confiance_deck(deck_complet, mode)}"
+                + (f"\n-# {ligne_forme_deck(deck_forme)}" if deck_forme else "")
                 + (f"\n-# {note_auto}" if note_auto else "")
                 + (f"\n-# ⚠️ Données anciennes : dernier combat enregistré il y a {age} jours." if (age := age_donnees(data)) is not None and age >= 2 and source == "stockees" else "")
                 + (" · données lues en direct" if source == "direct" else "")
@@ -1894,7 +2127,7 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
     non_poss = formes_non_possedees(ids, slots, profil)
     if non_poss:
         notes.append("tu joues en évolution " + ", ".join(nom_fr(stats[i]["name"]) if i in stats else str(i) for i in non_poss) + " mais ton profil indique que tu ne l'as pas")
-    notes_syn = lignes_synergie(ids, _SYN["data"], mode, lambda i: nom_carte(i, False))
+    notes_syn = lignes_synergie(ids, _SYN["data"], mode, lambda i: nom_carte(i, False), formes_moi)
     if notes_syn:
         sections.append("**🔗 Synergies**\n" + "\n".join(notes_syn))
     if notes:
@@ -1906,7 +2139,7 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
             lig.append(f"🔁 {nom_carte(sortant)}{' (évolution retirée)' if sortant in evo_ids else ''} → **{nom_carte(entrant)}{ {1: ' (Evo)', 2: ' (Héros)'}.get(sl_am.get(entrant, 0), '') }**")
         el_apres = elixir_moyen(nouveau, stats, profil)
         lien_am, ligne_am = version_et_lien(nouveau, mode, profil, stats, {c: v for c, v in evo_de.items() if c in nouveau}, tt)
-        syn_am = lignes_synergie(nouveau, _SYN["data"], mode, lambda i: nom_carte(i, False))
+        syn_am = lignes_synergie(nouveau, _SYN["data"], mode, lambda i: nom_carte(i, False), formes_de(sl_am))
         bloc("🔧 Améliorations proposées", "\n".join(lig)
              + f"\n📊 estimé `≈{100 * score:.1f}%` → `≈{100 * score_apres:.1f}%`"
              + f"\n💧 élixir `{el_avant:.1f}` → `{el_apres:.1f}`"
