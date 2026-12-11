@@ -27,7 +27,7 @@ jobs:
           python-version: '3.12'
 
       - name: Installation des dépendances
-        run: pip install requests pillow
+        run: pip install -r requirements.txt
 
       - name: Coach
         env:

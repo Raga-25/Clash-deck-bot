@@ -30,6 +30,7 @@ import unicodedata
 import datetime
 import requests
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 try:
     import CartesImage as images_cartes   # image des 8 cartes (facultative)
@@ -2011,6 +2012,243 @@ def embed_image_deck(pieces, nom, titre, ids, evo_de, profil, couleur=3447003):
     return {"title": titre, "color": couleur, "image": {"url": f"attachment://{nom}"}}
 
 
+class _Redaction:
+    """Outils partagés par les parties de l'analyse d'un deck (noms des cartes, formes jouées, blocs « deck + image »).
+    `blocs` et `sections` sont remplis au fur et à mesure par les fonctions _partie_... de construire_reponse."""
+
+    def __init__(self, mode, stats, p0, profil, evo_de, images, titres_images):
+        self.mode, self.stats, self.p0, self.profil, self.evo_de = mode, stats, p0, profil, evo_de
+        self.images, self.titres_images = images, titres_images
+        self.blocs = []                              # blocs « deck + image » (embeds séparés) quand les images marchent
+        self.sections = []
+        self._formes = {}
+
+    def nom_carte(self, i, avec_niveau=True):
+        stats, profil = self.stats, self.profil
+        nom = nom_fr(stats[i]["name"]) if i in stats else f"carte {i}"
+        if profil and i in profil and avec_niveau:
+            nom += f" (niv. {niveau_jeu(profil[i])}/16)"
+        return nom
+
+    def slots_pour(self, cartes_b):
+        """Forme jouée par chaque carte d'un deck proposé (1 = évolution, 2 = héros), la même que dans le lien « Copier ce deck ».
+        Les champions (toujours en héros) sont laissés à 0 : leur image normale est déjà la bonne."""
+        mode, stats, profil, evo_de, _formes = self.mode, self.stats, self.profil, self.evo_de, self._formes
+        cle = tuple(cartes_b)
+        if cle not in _formes:
+            try:
+                sl = dict(meilleure_version(list(cartes_b), evo_de, profil, stats, mode)["slots"]) if mode in ("classe", "voie") else {}
+            except Exception:
+                sl = {}
+            if mode not in ("classe", "voie"):
+                sl = {c: evo_de.get(c, 0) for c in cartes_b}
+            _formes[cle] = {c: (0 if est_champion(c, stats, profil) else sl.get(c, 0)) for c in cartes_b}
+        return _formes[cle]
+
+    def avec_forme(self, i, sl):
+        """Nom français de la carte, suivi de (Evo) ou (Héros) si elle est jouée sous cette forme."""
+        return self.nom_carte(i, False) + {1: " (Evo)", 2: " (Héros)"}.get(sl.get(i, 0), "")
+
+    def bloc(self, titre, corps, cartes_b, couleur=3447003):
+        """Un bloc de l'analyse qui concerne un autre deck : embed avec l'image de ses 8 cartes si possible,
+        sinon simple section de texte dans l'embed principal."""
+        images, titres_images, blocs = self.images, self.titres_images, self.blocs
+        if images is not None and (titres_images is None or titre.startswith(titres_images)):
+            e = embed_image_deck(images, f"bloc{len(blocs) + 1}.png", titre, cartes_b, self.slots_pour(cartes_b), self.profil, couleur)
+            if e:
+                e["description"] = corps[:4000]
+                blocs.append(e)
+                return
+        self.sections.append(f"**{titre}**\n{corps}")
+
+    def details(self, cartes_b, avec_estime=True):
+        """Lignes communes à tout deck proposé : winrate estimé, élixir moyen, synergies."""
+        stats, p0, profil, mode = self.stats, self.p0, self.profil, self.mode
+        l = []
+        if avec_estime:
+            l.append(f"📊 estimé `≈{100 * note_deck(cartes_b, stats, p0, profil):.1f}%`")
+        l.append(f"💧 élixir moyen `{elixir_moyen(cartes_b, stats, profil):.1f}`")
+        syn = lignes_synergie(cartes_b, _SYN["data"], mode, lambda i: self.nom_carte(i, False), formes_de(self.slots_pour(cartes_b)))
+        if syn:
+            l.append("🔗 **Synergies**\n" + "\n".join(syn))
+        return l
+
+
+def _partie_tes_cartes(ctx):
+    """Résumé du deck (winrate estimé, élixir, confiance), winrate de chaque carte, synergies et points d'attention."""
+    absentes, combats, data, deck_complet, deck_forme, devine, el_avant, evo, formes_moi, ids, mode, nom_carte, nom_mode, note_auto, p0, profil, score, sections, slots, source, stats = ctx.absentes, ctx.combats, ctx.data, ctx.deck_complet, ctx.deck_forme, ctx.devine, ctx.el_avant, ctx.evo, ctx.formes_moi, ctx.ids, ctx.mode, ctx.nom_carte, ctx.nom_mode, ctx.note_auto, ctx.p0, ctx.profil, ctx.score, ctx.sections, ctx.slots, ctx.source, ctx.stats
+    lignes = []
+    for pos, i in enumerate(ids):
+        s = stats.get(i)
+        if s and s["games"] >= MIN_PARTIES_CARTE:
+            lignes.append(f"{nom_carte(i)}{' ✨' if evo[pos] else ''} — `{100 * s['wr']:.1f}%`")
+        else:
+            lignes.append(f"{nom_carte(i)}{' ✨' if evo[pos] else ''} — peu de données")
+    sections += [f"**{etiquette(score, p0)}** · winrate estimé `≈{100 * score:.1f}%` "
+                f"(moyenne du mode : `{100 * p0:.1f}%`)\n💧 Élixir moyen : `{el_avant:.1f}`\n-# {combats} combats analysés · {nom_mode} · confiance {niveau_confiance(ids, stats, combats, deck_complet)}"
+                + f"\n-# {ligne_confiance_deck(deck_complet, mode)}"
+                + (f"\n-# {ligne_forme_deck(deck_forme)}" if deck_forme else "")
+                + (f"\n-# {note_auto}" if note_auto else "")
+                + (f"\n-# ⚠️ Données anciennes : dernier combat enregistré il y a {age} jours." if (age := age_donnees(data)) is not None and age >= 2 and source == "stockees" else "")
+                + (" · données lues en direct" if source == "direct" else "")
+                + (f"\n-# Mode non précisé : j'ai pris « {nom_mode} ». Pour un autre mode, écris `gdc` ou `voie` avant le lien." if devine else ""),
+                "**🧩 Tes cartes** (winrate de chaque carte dans ce mode)\n" + "\n".join(lignes)]
+    notes = points_attention(ids, stats, profil)
+    notes += [f"structure : {TEXTE_PROBLEME[k]}" for k in sorted(problemes_structure(ids, stats)) if k in TEXTE_PROBLEME]
+    if absentes:
+        notes.append("ne figure(nt) pas dans ton profil : " + ", ".join(nom_fr(stats[i]["name"]) if i in stats else f"carte {i}" for i in absentes))
+    non_poss = formes_non_possedees(ids, slots, profil)
+    if non_poss:
+        notes.append("tu joues en évolution " + ", ".join(nom_fr(stats[i]["name"]) if i in stats else str(i) for i in non_poss) + " mais ton profil indique que tu ne l'as pas")
+    notes_syn = lignes_synergie(ids, _SYN["data"], mode, lambda i: nom_carte(i, False), formes_moi)
+    if notes_syn:
+        sections.append("**🔗 Synergies**\n" + "\n".join(notes_syn))
+    if notes:
+        sections.append("**⚠️ Points d'attention**\n" + "\n".join(f"• {n.capitalize()}" for n in notes))
+    ctx.sections = sections
+
+
+def _partie_ameliorations(ctx):
+    """Changements de cartes proposés, ou meilleure version (évolutions / héros) du même deck."""
+    bloc, changements, el_avant, evo_de, evo_ids, ids, mode, nom_carte, nouveau, profil, score, score_apres, sections, slots_pour, stats, tt = ctx.bloc, ctx.changements, ctx.el_avant, ctx.evo_de, ctx.evo_ids, ctx.ids, ctx.mode, ctx.nom_carte, ctx.nouveau, ctx.profil, ctx.score, ctx.score_apres, ctx.sections, ctx.slots_pour, ctx.stats, ctx.tt
+    if changements:
+        lig = []
+        sl_am = slots_pour(nouveau)
+        for sortant, entrant in changements:
+            lig.append(f"🔁 {nom_carte(sortant)}{' (évolution retirée)' if sortant in evo_ids else ''} → **{nom_carte(entrant)}{ {1: ' (Evo)', 2: ' (Héros)'}.get(sl_am.get(entrant, 0), '') }**")
+        el_apres = elixir_moyen(nouveau, stats, profil)
+        lien_am, ligne_am = version_et_lien(nouveau, mode, profil, stats, {c: v for c, v in evo_de.items() if c in nouveau}, tt)
+        syn_am = lignes_synergie(nouveau, _SYN["data"], mode, lambda i: nom_carte(i, False), formes_de(sl_am))
+        bloc("🔧 Améliorations proposées", "\n".join(lig)
+             + f"\n📊 estimé `≈{100 * score:.1f}%` → `≈{100 * score_apres:.1f}%`"
+             + f"\n💧 élixir `{el_avant:.1f}` → `{el_apres:.1f}`"
+             + ("\n🔗 **Synergies**\n" + "\n".join(syn_am) if syn_am else "")
+             + (f"\n{ligne_am}" if ligne_am else "")
+             + f"\n[📥 Copier le deck amélioré]({lien_am})"
+             + ("" if profil else "\n-# Sans ton tag, je ne peux pas vérifier que tu possèdes ces cartes ni leur niveau."), nouveau, 3066993)
+    else:
+        sections.append(f"**🔧 Améliorations** : rien de mieux à proposer{' avec tes cartes' if profil else ''} (💧 élixir `{el_avant:.1f}`).")
+        if mode in ("classe", "voie"):
+            mv = meilleure_version(ids, evo_de, profil, stats, mode)
+            actuel_evo = {c for c, v in evo_de.items() if v == 1}
+            actuel_hero = {c for c, v in evo_de.items() if v == 2}
+            if mv["donnees"] and (set(mv["evo"]) != actuel_evo or set(mv["hero"]) != actuel_hero):
+                lien_v, ligne_v = version_et_lien(ids, mode, profil, stats, evo_de, tt)
+                sections.append(f"**✨ Meilleure version de ton deck**\nMême cartes, autres emplacements : {ligne_v.replace('✨ Meilleure version : ', '')}"
+                                f"\n[📥 Copier ce deck]({lien_v})")
+
+
+def _partie_decks_des_meilleurs(ctx):
+    """Deck le plus proche chez les meilleurs joueurs et meilleur deck jouable avec tes cartes."""
+    avec_forme, bloc, details, evo_de, evo_ids, ids, mode, nom_carte, profil, slots_pour, stats, tt = ctx.avec_forme, ctx.bloc, ctx.details, ctx.evo_de, ctx.evo_ids, ctx.ids, ctx.mode, ctx.nom_carte, ctx.profil, ctx.slots_pour, ctx.stats, ctx.tt
+    if mode in ("classe", "voie"):
+        proche, mon = deck_proche(ids, mode, profil, evo_ids)
+        if proche:
+            lui = set(proche["cartes"])
+            sortent = [nom_carte(i, False) for i in ids if i not in lui]
+            sl_p = slots_pour(proche["cartes"])
+            entrent = [avec_forme(i, sl_p) for i in proche["cartes"] if i not in set(ids)]
+            slots_p = [evo_de.get(i, 0) for i in proche["cartes"]]
+            txt = (f"Le deck des meilleurs joueurs le plus proche du tien : `{100 * proche['w'] / proche['g']:.1f}%` de victoires "
+                   f"sur {proche['g']} parties ({proche['communes']} cartes en commun)\n🔁 {', '.join(sortent)} → **{', '.join(entrent)}**")
+            if proche["perdues"]:
+                txt += "\n⚠️ Retire ton évolution : " + ", ".join(nom_carte(i, False) for i in proche["perdues"])
+            if proche["manquantes"]:
+                txt += "\n⚠️ Il te manque ou tu as trop bas : " + ", ".join(nom_carte(i, False) for i in proche["manquantes"])
+            lien_p, ligne_p = version_et_lien(proche["cartes"], mode, profil, stats, evo_de, tt)
+            txt += "\n" + "\n".join(details(proche["cartes"]))
+            txt += (f"\n{ligne_p}" if ligne_p else "") + f"\n[📥 Copier ce deck]({lien_p})"
+            bloc("🏅 Deck proche chez les meilleurs joueurs", txt, proche["cartes"])
+        top = meilleur_deck_jouable(mode, profil, proche, evo_ids, stats)
+        if top:
+            lien_top, ligne_top = version_et_lien(top["cartes"], mode, profil, stats, evo_de, tt)
+            bloc("🏆 Le mieux classé que tu peux jouer",
+                 f"`{100 * top['w'] / top['g']:.1f}%` de victoires sur {top['g']} parties\n"
+                 + ", ".join(avec_forme(i, slots_pour(top["cartes"])) for i in top["cartes"])
+                 + ("\n⚠️ Retire ton évolution : " + ", ".join(nom_carte(i, False) for i in top["perdues"]) if top["perdues"] else "")
+                 + "\n" + "\n".join(details(top["cartes"]))
+                 + (f"\n{ligne_top}" if ligne_top else "") + f"\n[📥 Copier ce deck]({lien_top})", top["cartes"])
+
+
+def _partie_bien_monte(ctx):
+    """Deck inspiré des meilleurs, avec les cartes que tu as au niveau 15-16."""
+    avec_forme, bloc, details, evo_de, evo_ids, ids, mode, nom_carte, p0, profil, score, slots_pour, stats, tt = ctx.avec_forme, ctx.bloc, ctx.details, ctx.evo_de, ctx.evo_ids, ctx.ids, ctx.mode, ctx.nom_carte, ctx.p0, ctx.profil, ctx.score, ctx.slots_pour, ctx.stats, ctx.tt
+    if mode in ("classe", "voie") and profil:
+        bm = deck_bien_monte(mode, profil, stats, p0, evo_ids)
+        if bm and set(bm["cartes"]) != set(ids) and bm["note"] >= score - 0.003:
+            lig = [f"Inspiré d'un deck à `{100 * bm['w'] / bm['g']:.1f}%` de victoires chez les meilleurs ({bm['g']} parties) ; "
+                   "la version ci-dessous est modifiée (cartes que tu as au niveau 15-16), donc son estimation est la mienne, pas ce chiffre"]
+            lui, moi = set(bm["cartes"]), set(ids)
+            sortent = [nom_carte(i, False) for i in ids if i not in lui]
+            sl_b = slots_pour(bm["cartes"])
+            entrent = [avec_forme(i, sl_b) for i in bm["cartes"] if i not in moi]
+            lig.append(f"🔁 {', '.join(sortent)} → **{', '.join(entrent)}**")
+            if bm["perdues"]:
+                lig.append("⚠️ Retire ton évolution : " + ", ".join(nom_carte(i, False) for i in bm["perdues"]))
+            lig.append(f"📊 estimé `≈{100 * (bm['note'] + EVO_PERTE * len(bm['perdues'])):.1f}%` (ton deck : `≈{100 * score:.1f}%`)"
+                       + (f" · l'évolution retirée compte pour −{100 * EVO_PERTE * len(bm['perdues']):.0f} pt dans la comparaison" if bm["perdues"] else ""))
+            lig += details(bm["cartes"], avec_estime=False)
+            lien_b, ligne_b = version_et_lien(bm["cartes"], mode, profil, stats, evo_de, tt)
+            if ligne_b:
+                lig.append(ligne_b)
+            lig.append(f"[📥 Copier ce deck]({lien_b})")
+            bloc("💪 Version bien montée", "\n".join(lig), bm["cartes"])
+
+
+def _partie_affrontements(ctx):
+    """Résultats du type de deck face aux autres types (meilleur et pire affrontement)."""
+    ids, mode, sections, stats = ctx.ids, ctx.mode, ctx.sections, ctx.stats
+    if mode in ("classe", "voie"):
+        arch = archetype([(stats[i]["name"], stats[i].get("elixir")) for i in ids if i in stats])
+        duels = affrontements(arch, mode) if arch != "Autre" else []
+        if len(duels) >= 2:
+            meilleur, pire = max(duels, key=lambda x: x[1]), min(duels, key=lambda x: x[1])
+            if meilleur[0] != pire[0]:
+                txt = (f"Les decks de type **{nom_fr(arch)}** gagnent `{100 * meilleur[1]:.0f}%` contre **{nom_fr(meilleur[0])}** "
+                       f"et `{100 * pire[1]:.0f}%` contre **{nom_fr(pire[0])}**")
+                if pire[1] <= 0.47:
+                    txt += f"\n⚠️ Prépare une réponse aux decks {nom_fr(pire[0])}."
+                sections.append("**⚔️ Affrontements**\n" + txt)
+
+
+def _partie_fin(ctx):
+    """Cartes à monter, autres decks de guerre, et note de lecture."""
+    autres, decks, ids, mode, nom_carte, profil, sections = ctx.autres, ctx.decks, ctx.ids, ctx.mode, ctx.nom_carte, ctx.profil, ctx.sections
+    if profil:
+        faibles = sorted((niveau_jeu(profil[i]), i) for i in ids if i in profil and manque(profil[i]) >= NIVEAUX_MANQUANTS_ALERTE)
+        if faibles:
+            sections.append("**⬆️ À monter en priorité** : " + ", ".join(nom_carte(i) for _, i in faibles[:3])
+                            + "\n-# Une carte très en dessous du niveau max pèse plus qu'un changement de carte.")
+    if mode == "gdc":
+        if autres:
+            sections.append("**🛡️ Tes autres decks de guerre** (retrouvés dans ton historique, je n'utilise aucune de leurs cartes)\n"
+                            + "\n".join(f"Deck {chr(66 + k)} : " + ", ".join(nom_carte(i, False) for i in a) for k, a in enumerate(autres)))
+        if len(autres) < 3:
+            sections.append(f"-# 💡 Je n'ai retrouvé que {len(autres)} autre{'s' if len(autres) > 1 else ''} deck{'s' if len(autres) > 1 else ''} de guerre dans ton historique "
+                            "(l'API ne garde que tes 25 derniers combats). Pour être sûr qu'aucune carte n'est en commun, colle tes 4 decks dans le même message.")
+    elif len(decks) > 1:
+        sections.append("-# Plusieurs decks collés : seul le premier est analysé dans ce mode.")
+    sections.append("-# Estimation basée sur le winrate des cartes chez les meilleurs joueurs, niveau des cartes pris en compte : "
+                    "un conseil, pas une garantie. Je juge les cartes une par une, pas ta façon de jouer : si ton deck marche déjà bien, garde-le et monte tes cartes.")
+
+
+def _assembler_embed(ctx):
+    """Assemble l'embed principal (taille limitée par Discord) et range les images des decks."""
+    blocs, evo_de, ids, images, nom_mode, profil, sections, stats, titres_images = ctx.blocs, ctx.evo_de, ctx.ids, ctx.images, ctx.nom_mode, ctx.profil, ctx.sections, ctx.stats, ctx.titres_images
+    pied = {"text": "Autre deck ? Colle le lien (écris gdc, voie ou classe avant) · !aide pour les consignes"}
+    titre_principal = f"🔎 Analyse de deck — {nom_mode}"
+    # Discord limite un message à 6000 caractères de texte au total, tous embeds confondus : l'embed principal prend le reste
+    reste = 5800 - sum(len(e["title"]) + len(e.get("description", "")) for e in blocs) - len(titre_principal) - len(pied["text"]) - 60
+    embed = {"title": titre_principal, "description": assembler(sections, max(1200, min(4000, reste))), "color": 3447003, "footer": pied}
+    if images is not None:
+        avant = embed_image_deck(images, "deck.png", "🃏 Ton deck", ids, {c: v for c, v in evo_de.items() if not est_champion(c, stats, profil)}, profil) if titres_images is None else None
+        embed["_avant"] = [avant] if avant else []
+        embed["_apres"] = blocs
+        if blocs:                                # le pied de page va sur le dernier embed
+            blocs[-1]["footer"] = embed.pop("footer")
+    return embed
+
+
 def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None):
     """Renvoie (texte_simple, embed). Si `images` est un dict, on y range les images des decks {nom: octets} et l'embed
     porte en plus les clés "_avant" / "_apres" (listes d'embeds-images à placer avant / après lui, à retirer avant l'envoi)."""
@@ -2055,194 +2293,17 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
     nouveau, changements = ameliorer(ids, evo, stats, p0, profil, exclues)
     score_apres = note_deck(nouveau, stats, p0, profil)
 
-    def nom_carte(i, avec_niveau=True):
-        nom = nom_fr(stats[i]["name"]) if i in stats else f"carte {i}"
-        if profil and i in profil and avec_niveau:
-            nom += f" (niv. {niveau_jeu(profil[i])}/16)"
-        return nom
-
-    blocs = []                                   # blocs « deck + image » (embeds séparés) quand les images marchent
-    _formes = {}
-
-    def slots_pour(cartes_b):
-        """Forme jouée par chaque carte d'un deck proposé (1 = évolution, 2 = héros), la même que dans le lien « Copier ce deck ».
-        Les champions (toujours en héros) sont laissés à 0 : leur image normale est déjà la bonne."""
-        cle = tuple(cartes_b)
-        if cle not in _formes:
-            try:
-                sl = dict(meilleure_version(list(cartes_b), evo_de, profil, stats, mode)["slots"]) if mode in ("classe", "voie") else {}
-            except Exception:
-                sl = {}
-            if mode not in ("classe", "voie"):
-                sl = {c: evo_de.get(c, 0) for c in cartes_b}
-            _formes[cle] = {c: (0 if est_champion(c, stats, profil) else sl.get(c, 0)) for c in cartes_b}
-        return _formes[cle]
-
-    def avec_forme(i, sl):
-        """Nom français de la carte, suivi de (Evo) ou (Héros) si elle est jouée sous cette forme."""
-        return nom_carte(i, False) + {1: " (Evo)", 2: " (Héros)"}.get(sl.get(i, 0), "")
-
-    def bloc(titre, corps, cartes_b, couleur=3447003):
-        """Un bloc de l'analyse qui concerne un autre deck : embed avec l'image de ses 8 cartes si possible,
-        sinon simple section de texte dans l'embed principal."""
-        if images is not None and (titres_images is None or titre.startswith(titres_images)):
-            e = embed_image_deck(images, f"bloc{len(blocs) + 1}.png", titre, cartes_b, slots_pour(cartes_b), profil, couleur)
-            if e:
-                e["description"] = corps[:4000]
-                blocs.append(e)
-                return
-        sections.append(f"**{titre}**\n{corps}")
-
-    def details(cartes_b, avec_estime=True):
-        """Lignes communes à tout deck proposé : winrate estimé, élixir moyen, synergies."""
-        l = []
-        if avec_estime:
-            l.append(f"📊 estimé `≈{100 * note_deck(cartes_b, stats, p0, profil):.1f}%`")
-        l.append(f"💧 élixir moyen `{elixir_moyen(cartes_b, stats, profil):.1f}`")
-        syn = lignes_synergie(cartes_b, _SYN["data"], mode, lambda i: nom_carte(i, False), formes_de(slots_pour(cartes_b)))
-        if syn:
-            l.append("🔗 **Synergies**\n" + "\n".join(syn))
-        return l
-
-    lignes = []
-    for pos, i in enumerate(ids):
-        s = stats.get(i)
-        if s and s["games"] >= MIN_PARTIES_CARTE:
-            lignes.append(f"{nom_carte(i)}{' ✨' if evo[pos] else ''} — `{100 * s['wr']:.1f}%`")
-        else:
-            lignes.append(f"{nom_carte(i)}{' ✨' if evo[pos] else ''} — peu de données")
-    sections = [f"**{etiquette(score, p0)}** · winrate estimé `≈{100 * score:.1f}%` "
-                f"(moyenne du mode : `{100 * p0:.1f}%`)\n💧 Élixir moyen : `{el_avant:.1f}`\n-# {combats} combats analysés · {nom_mode} · confiance {niveau_confiance(ids, stats, combats, deck_complet)}"
-                + f"\n-# {ligne_confiance_deck(deck_complet, mode)}"
-                + (f"\n-# {ligne_forme_deck(deck_forme)}" if deck_forme else "")
-                + (f"\n-# {note_auto}" if note_auto else "")
-                + (f"\n-# ⚠️ Données anciennes : dernier combat enregistré il y a {age} jours." if (age := age_donnees(data)) is not None and age >= 2 and source == "stockees" else "")
-                + (" · données lues en direct" if source == "direct" else "")
-                + (f"\n-# Mode non précisé : j'ai pris « {nom_mode} ». Pour un autre mode, écris `gdc` ou `voie` avant le lien." if devine else ""),
-                "**🧩 Tes cartes** (winrate de chaque carte dans ce mode)\n" + "\n".join(lignes)]
-    notes = points_attention(ids, stats, profil)
-    notes += [f"structure : {TEXTE_PROBLEME[k]}" for k in sorted(problemes_structure(ids, stats)) if k in TEXTE_PROBLEME]
-    if absentes:
-        notes.append("ne figure(nt) pas dans ton profil : " + ", ".join(nom_fr(stats[i]["name"]) if i in stats else f"carte {i}" for i in absentes))
-    non_poss = formes_non_possedees(ids, slots, profil)
-    if non_poss:
-        notes.append("tu joues en évolution " + ", ".join(nom_fr(stats[i]["name"]) if i in stats else str(i) for i in non_poss) + " mais ton profil indique que tu ne l'as pas")
-    notes_syn = lignes_synergie(ids, _SYN["data"], mode, lambda i: nom_carte(i, False), formes_moi)
-    if notes_syn:
-        sections.append("**🔗 Synergies**\n" + "\n".join(notes_syn))
-    if notes:
-        sections.append("**⚠️ Points d'attention**\n" + "\n".join(f"• {n.capitalize()}" for n in notes))
-    if changements:
-        lig = []
-        sl_am = slots_pour(nouveau)
-        for sortant, entrant in changements:
-            lig.append(f"🔁 {nom_carte(sortant)}{' (évolution retirée)' if sortant in evo_ids else ''} → **{nom_carte(entrant)}{ {1: ' (Evo)', 2: ' (Héros)'}.get(sl_am.get(entrant, 0), '') }**")
-        el_apres = elixir_moyen(nouveau, stats, profil)
-        lien_am, ligne_am = version_et_lien(nouveau, mode, profil, stats, {c: v for c, v in evo_de.items() if c in nouveau}, tt)
-        syn_am = lignes_synergie(nouveau, _SYN["data"], mode, lambda i: nom_carte(i, False), formes_de(sl_am))
-        bloc("🔧 Améliorations proposées", "\n".join(lig)
-             + f"\n📊 estimé `≈{100 * score:.1f}%` → `≈{100 * score_apres:.1f}%`"
-             + f"\n💧 élixir `{el_avant:.1f}` → `{el_apres:.1f}`"
-             + ("\n🔗 **Synergies**\n" + "\n".join(syn_am) if syn_am else "")
-             + (f"\n{ligne_am}" if ligne_am else "")
-             + f"\n[📥 Copier le deck amélioré]({lien_am})"
-             + ("" if profil else "\n-# Sans ton tag, je ne peux pas vérifier que tu possèdes ces cartes ni leur niveau."), nouveau, 3066993)
-    else:
-        sections.append(f"**🔧 Améliorations** : rien de mieux à proposer{' avec tes cartes' if profil else ''} (💧 élixir `{el_avant:.1f}`).")
-        if mode in ("classe", "voie"):
-            mv = meilleure_version(ids, evo_de, profil, stats, mode)
-            actuel_evo = {c for c, v in evo_de.items() if v == 1}
-            actuel_hero = {c for c, v in evo_de.items() if v == 2}
-            if mv["donnees"] and (set(mv["evo"]) != actuel_evo or set(mv["hero"]) != actuel_hero):
-                lien_v, ligne_v = version_et_lien(ids, mode, profil, stats, evo_de, tt)
-                sections.append(f"**✨ Meilleure version de ton deck**\nMême cartes, autres emplacements : {ligne_v.replace('✨ Meilleure version : ', '')}"
-                                f"\n[📥 Copier ce deck]({lien_v})")
-    if mode in ("classe", "voie"):
-        proche, mon = deck_proche(ids, mode, profil, evo_ids)
-        if proche:
-            lui = set(proche["cartes"])
-            sortent = [nom_carte(i, False) for i in ids if i not in lui]
-            sl_p = slots_pour(proche["cartes"])
-            entrent = [avec_forme(i, sl_p) for i in proche["cartes"] if i not in set(ids)]
-            slots_p = [evo_de.get(i, 0) for i in proche["cartes"]]
-            txt = (f"Le deck des meilleurs joueurs le plus proche du tien : `{100 * proche['w'] / proche['g']:.1f}%` de victoires "
-                   f"sur {proche['g']} parties ({proche['communes']} cartes en commun)\n🔁 {', '.join(sortent)} → **{', '.join(entrent)}**")
-            if proche["perdues"]:
-                txt += "\n⚠️ Retire ton évolution : " + ", ".join(nom_carte(i, False) for i in proche["perdues"])
-            if proche["manquantes"]:
-                txt += "\n⚠️ Il te manque ou tu as trop bas : " + ", ".join(nom_carte(i, False) for i in proche["manquantes"])
-            lien_p, ligne_p = version_et_lien(proche["cartes"], mode, profil, stats, evo_de, tt)
-            txt += "\n" + "\n".join(details(proche["cartes"]))
-            txt += (f"\n{ligne_p}" if ligne_p else "") + f"\n[📥 Copier ce deck]({lien_p})"
-            bloc("🏅 Deck proche chez les meilleurs joueurs", txt, proche["cartes"])
-        top = meilleur_deck_jouable(mode, profil, proche, evo_ids, stats)
-        if top:
-            lien_top, ligne_top = version_et_lien(top["cartes"], mode, profil, stats, evo_de, tt)
-            bloc("🏆 Le mieux classé que tu peux jouer",
-                 f"`{100 * top['w'] / top['g']:.1f}%` de victoires sur {top['g']} parties\n"
-                 + ", ".join(avec_forme(i, slots_pour(top["cartes"])) for i in top["cartes"])
-                 + ("\n⚠️ Retire ton évolution : " + ", ".join(nom_carte(i, False) for i in top["perdues"]) if top["perdues"] else "")
-                 + "\n" + "\n".join(details(top["cartes"]))
-                 + (f"\n{ligne_top}" if ligne_top else "") + f"\n[📥 Copier ce deck]({lien_top})", top["cartes"])
-    if mode in ("classe", "voie") and profil:
-        bm = deck_bien_monte(mode, profil, stats, p0, evo_ids)
-        if bm and set(bm["cartes"]) != set(ids) and bm["note"] >= score - 0.003:
-            lig = [f"Inspiré d'un deck à `{100 * bm['w'] / bm['g']:.1f}%` de victoires chez les meilleurs ({bm['g']} parties) ; "
-                   "la version ci-dessous est modifiée (cartes que tu as au niveau 15-16), donc son estimation est la mienne, pas ce chiffre"]
-            lui, moi = set(bm["cartes"]), set(ids)
-            sortent = [nom_carte(i, False) for i in ids if i not in lui]
-            sl_b = slots_pour(bm["cartes"])
-            entrent = [avec_forme(i, sl_b) for i in bm["cartes"] if i not in moi]
-            lig.append(f"🔁 {', '.join(sortent)} → **{', '.join(entrent)}**")
-            if bm["perdues"]:
-                lig.append("⚠️ Retire ton évolution : " + ", ".join(nom_carte(i, False) for i in bm["perdues"]))
-            lig.append(f"📊 estimé `≈{100 * (bm['note'] + EVO_PERTE * len(bm['perdues'])):.1f}%` (ton deck : `≈{100 * score:.1f}%`)"
-                       + (f" · l'évolution retirée compte pour −{100 * EVO_PERTE * len(bm['perdues']):.0f} pt dans la comparaison" if bm["perdues"] else ""))
-            lig += details(bm["cartes"], avec_estime=False)
-            lien_b, ligne_b = version_et_lien(bm["cartes"], mode, profil, stats, evo_de, tt)
-            if ligne_b:
-                lig.append(ligne_b)
-            lig.append(f"[📥 Copier ce deck]({lien_b})")
-            bloc("💪 Version bien montée", "\n".join(lig), bm["cartes"])
-    if mode in ("classe", "voie"):
-        arch = archetype([(stats[i]["name"], stats[i].get("elixir")) for i in ids if i in stats])
-        duels = affrontements(arch, mode) if arch != "Autre" else []
-        if len(duels) >= 2:
-            meilleur, pire = max(duels, key=lambda x: x[1]), min(duels, key=lambda x: x[1])
-            if meilleur[0] != pire[0]:
-                txt = (f"Les decks de type **{nom_fr(arch)}** gagnent `{100 * meilleur[1]:.0f}%` contre **{nom_fr(meilleur[0])}** "
-                       f"et `{100 * pire[1]:.0f}%` contre **{nom_fr(pire[0])}**")
-                if pire[1] <= 0.47:
-                    txt += f"\n⚠️ Prépare une réponse aux decks {nom_fr(pire[0])}."
-                sections.append("**⚔️ Affrontements**\n" + txt)
-    if profil:
-        faibles = sorted((niveau_jeu(profil[i]), i) for i in ids if i in profil and manque(profil[i]) >= NIVEAUX_MANQUANTS_ALERTE)
-        if faibles:
-            sections.append("**⬆️ À monter en priorité** : " + ", ".join(nom_carte(i) for _, i in faibles[:3])
-                            + "\n-# Une carte très en dessous du niveau max pèse plus qu'un changement de carte.")
-    if mode == "gdc":
-        if autres:
-            sections.append("**🛡️ Tes autres decks de guerre** (retrouvés dans ton historique, je n'utilise aucune de leurs cartes)\n"
-                            + "\n".join(f"Deck {chr(66 + k)} : " + ", ".join(nom_carte(i, False) for i in a) for k, a in enumerate(autres)))
-        if len(autres) < 3:
-            sections.append(f"-# 💡 Je n'ai retrouvé que {len(autres)} autre{'s' if len(autres) > 1 else ''} deck{'s' if len(autres) > 1 else ''} de guerre dans ton historique "
-                            "(l'API ne garde que tes 25 derniers combats). Pour être sûr qu'aucune carte n'est en commun, colle tes 4 decks dans le même message.")
-    elif len(decks) > 1:
-        sections.append("-# Plusieurs decks collés : seul le premier est analysé dans ce mode.")
-    sections.append("-# Estimation basée sur le winrate des cartes chez les meilleurs joueurs, niveau des cartes pris en compte : "
-                    "un conseil, pas une garantie. Je juge les cartes une par une, pas ta façon de jouer : si ton deck marche déjà bien, garde-le et monte tes cartes.")
-    pied = {"text": "Autre deck ? Colle le lien (écris gdc, voie ou classe avant) · !aide pour les consignes"}
-    titre_principal = f"🔎 Analyse de deck — {nom_mode}"
-    # Discord limite un message à 6000 caractères de texte au total, tous embeds confondus : l'embed principal prend le reste
-    reste = 5800 - sum(len(e["title"]) + len(e.get("description", "")) for e in blocs) - len(titre_principal) - len(pied["text"]) - 60
-    embed = {"title": titre_principal, "description": assembler(sections, max(1200, min(4000, reste))), "color": 3447003, "footer": pied}
-    if images is not None:
-        avant = embed_image_deck(images, "deck.png", "🃏 Ton deck", ids, {c: v for c, v in evo_de.items() if not est_champion(c, stats, profil)}, profil) if titres_images is None else None
-        embed["_avant"] = [avant] if avant else []
-        embed["_apres"] = blocs
-        if blocs:                                # le pied de page va sur le dernier embed
-            blocs[-1]["footer"] = embed.pop("footer")
-    return None, embed
+    r = _Redaction(mode, stats, p0, profil, evo_de, images, titres_images)
+    nom_carte, slots_pour, avec_forme, bloc, details = r.nom_carte, r.slots_pour, r.avec_forme, r.bloc, r.details
+    blocs, sections = r.blocs, r.sections
+    ctx = SimpleNamespace(absentes=absentes, autres=autres, avec_forme=avec_forme, bloc=bloc, blocs=blocs, changements=changements, combats=combats, data=data, deck_complet=deck_complet, deck_forme=deck_forme, decks=decks, details=details, devine=devine, el_avant=el_avant, evo=evo, evo_de=evo_de, evo_ids=evo_ids, formes_moi=formes_moi, ids=ids, images=images, mode=mode, nom_carte=nom_carte, nom_mode=nom_mode, note_auto=note_auto, nouveau=nouveau, p0=p0, profil=profil, score=score, score_apres=score_apres, sections=sections, slots=slots, slots_pour=slots_pour, source=source, stats=stats, titres_images=titres_images, tt=tt)
+    _partie_tes_cartes(ctx)
+    _partie_ameliorations(ctx)
+    _partie_decks_des_meilleurs(ctx)
+    _partie_bien_monte(ctx)
+    _partie_affrontements(ctx)
+    _partie_fin(ctx)
+    return None, _assembler_embed(ctx)
 
 
 def construire_embed_gdc(decks, autres, stats, p0, combats, profil, source, note_auto=None, images=None):

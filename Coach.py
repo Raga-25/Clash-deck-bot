@@ -21,6 +21,7 @@ import math
 import time
 import datetime
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import DeckBot as d
@@ -981,38 +982,9 @@ def pieces_du_groupe(groupe):
     return {n: _PIECES[n] for n in noms if n in _PIECES}
 
 
-def construire(tag):
-    """Renvoie (texte_simple, [embeds])."""
-    _PIECES.clear()
-    profil_brut = d.api_get(f"/players/{d.enc(tag)}")
-    if not profil_brut:
-        return f"Je ne trouve pas le joueur {tag}. Vérifie le tag (lettres et chiffres, sans espace).", []
-    nom = profil_brut.get("name", tag)
-    recents = lire_combats(d.api_get(f"/players/{d.enc(tag)}/battlelog"))
-    try:
-        tous, _ = maj_histo(tag, nom, recents)
-    except Exception as e:                                           # l'historique ne doit jamais bloquer le coaching
-        print(f"[Coach] historique indisponible : {e}", file=sys.stderr)
-        tous = recents
-    if len(tous) < len(recents):
-        tous = recents
-    if len(tous) < MIN_COMBATS:
-        return (f"{nom} : je n'ai trouvé que {len(tous)} combat{'s' if len(tous) > 1 else ''} récent{'s' if len(tous) > 1 else ''} en 1 contre 1 "
-                f"(il m'en faut au moins {MIN_COMBATS}). L'historique de l'API ne garde que les 25 derniers combats : "
-                "joue un peu puis relance la commande."), []
-    combats = recents if len(recents) >= MIN_COMBATS else tous         # « derniers combats » = ceux que l'API a gardés
-    profil = {c["id"]: c for c in profil_brut.get("cards") or []}
-    b = bilan(combats)
-    plans, mauvais, noires, z_plans, base_tous = betes_noires(tous)
-    el = elixir(tous)
-    statut_mo, mo = moments(tous)
-    ti = tilt(tous)
-    fa = fatigue(tous)
-    prio = Priorites()
-    termines = b["v"] + b["l"]
-    termines_tous = sum(1 for c in tous if c["win"] or c["loss"])
-    taux_def = 1 - base_tous
-
+def _embed_bilan(ctx):
+    """Embed 1 : bilan, évolution depuis la dernière analyse, forme, parcours des légendes."""
+    b, mauvais, nom, profil_brut, recents, tag, termines, tous = ctx.b, ctx.mauvais, ctx.nom, ctx.profil_brut, ctx.recents, ctx.tag, ctx.termines, ctx.tous
     # ===== Embed 1 : bilan, forme, parcours =====
     lignes = [f"**{b['v']}V – {b['l']}D** sur {b['n']} combats (`{pct(b['v'], termines)}` de victoires) · "
               f"3 couronnes : {b['trois']} gagnées, {b['subi']} subies"]
@@ -1080,13 +1052,25 @@ def construire(tag):
             sauver_histo(tag, data_h)
         except Exception as e:
             print(f"[Coach] photo de l'analyse non enregistrée : {e}", file=sys.stderr)
+    ctx.embeds = embeds
 
+
+def _deck_principal_joueur(ctx):
+    """Deck le plus joué (classé ou voie) : les conseils suivants s'y adaptent."""
+    b, combats = ctx.b, ctx.combats
     # ===== Deck principal (lu avant l'analyse : les conseils s'y adaptent) =====
     modes_jeu = [m for m in ("classe", "voie") if b["par_mode"].get(m)]
     mode = max(modes_jeu, key=lambda m: b["par_mode"][m][0]) if modes_jeu else None
     dp = deck_principal(combats, mode) if mode else None
     cartes_deck = dp["cartes"] if dp else None
+    ctx.cartes_deck = cartes_deck
+    ctx.dp = dp
+    ctx.mode = mode
 
+
+def _section_niveaux(ctx):
+    """Embed 2, partie « Niveaux des cartes »."""
+    prio, tous = ctx.prio, ctx.tous
     # ===== Embed 2 : comment tu joues =====
     sections2 = []
     en = ecart_niveaux(tous)
@@ -1110,6 +1094,13 @@ def construire(tag):
                     prio.ajouter("niveaux", "**Niveaux** : " + v("tes défaites viennent surtout des combats où tu es sous-niveau : monte tes cartes avant de changer de deck.", "avant de toucher à ton deck, monte tes cartes : c'est là que tu perds des points.", "tes cartes sont trop basses face à certains adversaires : le niveau avant le deck."),
                                  ecart_n * sous[0] / (sous[0] + egal_sur[0]), sous[0] + egal_sur[0], solide=z_n >= Z_MIN)
             sections2.append("**⚖️ Niveaux des cartes**\n" + txt)
+    ctx.niveaux_sous = niveaux_sous
+    ctx.sections2 = sections2
+
+
+def _section_defaites(ctx):
+    """Embed 2, partie « Comment tu perds »."""
+    niveaux_sous, prio, sections2, termines_tous, tous = ctx.niveaux_sous, ctx.prio, ctx.sections2, ctx.termines_tous, ctx.tous
     fp = facon_de_perdre(tous)
     if fp:
         txt = (f"Sur tes {fp['n']} défaites : {fp['de_peu']} de peu (1 couronne d'écart), {fp['nettes']} nettes (2 couronnes ou plus), "
@@ -1125,6 +1116,11 @@ def construire(tag):
             prio.ajouter("attaque", "**Attaque** : " + v("tu perds sans marquer. Mets de la pression sur la voie opposée quand l'adversaire pose sa carte principale, et garde une carte de dégâts pour la tour.", "quand l'adversaire dépense sa carte principale, attaque l'autre voie et garde un dégât pour la tour.", "force l'adversaire à défendre : lance une attaque sur la voie opposée dès qu'il investit.") + suite,
                          part_def * fp["zero"] / fp["n"] * 0.2, fp["n"] * 2)
         sections2.append("**🥊 Comment tu perds**\n" + txt)
+
+
+def _section_betes_noires(ctx):
+    """Embed 2, partie « Tes bêtes noires » (types de decks et cartes adverses)."""
+    cartes_deck, mauvais, noires, prio, sections2, termines_tous, tous, z_plans = ctx.cartes_deck, ctx.mauvais, ctx.noires, ctx.prio, ctx.sections2, ctx.termines_tous, ctx.tous, ctx.z_plans
     par_deck = resultats_par_deck(tous)
     noms_d = noms_decks(par_deck)
     propres = betes_noires_propres_a_un_deck(par_deck, {p for p, _, _ in mauvais})
@@ -1160,6 +1156,11 @@ def construire(tag):
         sections2.append("**🎯 Tes bêtes noires**\n" + "\n".join(txt))
     else:
         sections2.append("**🎯 Tes bêtes noires**\n" + v("Aucun type de deck ne te bat de façon répétée sur cet échantillon. 👍", "Pas de deck qui te pose problème de façon répétée ici. 👍", "Rien de récurrent dans tes défaites sur cet échantillon. 👍"))
+
+
+def _section_vitesse(ctx):
+    """Embed 2, partie « Vitesse des decks adverses »."""
+    prio, sections2, termines_tous, tous = ctx.prio, ctx.sections2, ctx.termines_tous, ctx.tous
     va = vitesse_adverse(tous)
     if len(va) >= 2:
         txt = "\n".join(f"• Decks {k} — {vg(w, g)} (`{pct(w, g)}`)" for k, (g, w) in va.items())
@@ -1179,6 +1180,11 @@ def construire(tag):
                 autres_v = (sum(x[1] for k, x in va.items() if k != nom_v)) / max(1, sum(x[0] for k, x in va.items() if k != nom_v))
                 prio.ajouter("vitesse", f"**Decks {court}** : {conseil}", max(0.0, autres_v - w_v / g_v) * g_v / termines_tous, g_v, solide=z_v >= Z_MIN)
         sections2.append("**🏎️ Vitesse des decks adverses**\n" + txt)
+
+
+def _section_elixir(ctx):
+    """Embed 2, partie « Gestion de l'élixir »."""
+    el, prio, sections2 = ctx.el, ctx.prio, ctx.sections2
     if el:
         txt = f"Élixir perdu en moyenne : `{el['moy']:.1f}` par combat"
         if el["victoires"] is not None and el["defaites"] is not None:
@@ -1189,6 +1195,11 @@ def construire(tag):
                          0.03 + min(0.03, max(0.0, el["moy"] - 1.5) * 0.02), el["n"])
         txt += f"\n-# Mesuré sur {el['n']} combats ; le jeu ne donne pas la durée d'un combat, un combat long et un combat court pèsent donc pareil."
         sections2.append("**💧 Gestion de l'élixir**\n" + txt)
+
+
+def _section_mental(ctx):
+    """Embed 2, partie « Mental, fatigue et horaires »."""
+    fa, mo, prio, sections2, statut_mo, taux_def, ti = ctx.fa, ctx.mo, ctx.prio, ctx.sections2, ctx.statut_mo, ctx.taux_def, ctx.ti
     txt = []
     if ti:
         (g1, w1), (g2, w2) = ti
@@ -1215,15 +1226,28 @@ def construire(tag):
         txt.append("-# Horaires : pas assez de combats par créneau (il en faut 8) pour conclure.")
     if txt:
         sections2.append("**🧠 Mental, fatigue et horaires**\n" + "\n".join(txt))
+
+
+def _fin_embed_jeu(ctx):
+    """Embed 2 : note de lecture puis assemblage de « Comment tu joues »."""
+    embeds, sections2 = ctx.embeds, ctx.sections2
     sections2.append("-# Lecture indicative : ce sont des écarts constatés sur tes combats récents (« victoires : 5/15 » = 5 combats gagnés sur 15 joués ; « perdu : 4/5 » = 4 combats perdus sur 5), pas des certitudes. "
                      "Seuls les écarts nets (au-delà du hasard) entrent dans le plan d'action.")
     embeds.append({"title": "🔬 Comment tu joues", "color": 15105570, "description": d.assembler(sections2)})
 
+
+def _embed_historique(ctx):
+    """Embed 3 : ton historique (au-delà des 25 derniers combats)."""
+    embeds, tous = ctx.embeds, ctx.tous
     # ===== Embed 3 : ton historique =====
     histo = analyse_historique(tous)
     if histo:
         embeds.append({"title": "📚 Ton historique", "color": 15105570, "description": d.assembler(["\n".join(histo)])})
 
+
+def _embeds_deck(ctx):
+    """Embed 4 : analyse du deck principal (même moteur que DeckBot)."""
+    dp, embeds, mode, tag = ctx.dp, ctx.embeds, ctx.mode, ctx.tag
     # ===== Embed 4 : deck principal (même moteur que le bot d'analyse de deck) =====
     stats, p0 = None, 0.5
     if mode and dp:
@@ -1255,7 +1279,13 @@ def construire(tag):
                 stats, p0, _ = d.stats_cartes(data)
         except Exception as e:
             print(f"[Coach] données du mode indisponibles : {e}", file=sys.stderr)
+    ctx.p0 = p0
+    ctx.stats = stats
 
+
+def _embed_cartes(ctx):
+    """Embed 5 : cartes à monter et cartes fortes possédées sans les jouer."""
+    cartes_deck, dp, embeds, mode, p0, prio, profil, stats, tous = ctx.cartes_deck, ctx.dp, ctx.embeds, ctx.mode, ctx.p0, ctx.prio, ctx.profil, ctx.stats, ctx.tous
     # ===== Embed 5 : cartes et deck proche des meilleurs =====
     if stats and profil:
         sections4 = []
@@ -1295,13 +1325,66 @@ def construire(tag):
         if sections4:
             embeds.append({"title": "🃏 Tes cartes", "color": 15105570, "description": d.assembler(sections4)})
 
+
+def _embed_plan(ctx):
+    """Embed 6 : plan d'action classé par effet estimé."""
+    embeds, prio = ctx.embeds, ctx.prio
     # ===== Embed 6 : plan d'action =====
     conseils = prio.classes(6)
     if conseils:
         embeds.append({"title": "🚀 Ton plan d'action", "color": 5763719,
                        "description": d.assembler([f"{i + 1}. {p}" for i, p in enumerate(conseils)]),
                        "footer": {"text": "Classé par effet estimé sur tes résultats · relance !coach #TAG dans quelques jours pour voir ta progression"}})
-    return None, embeds
+
+
+def construire(tag):
+    """Renvoie (texte_simple, [embeds]). Chaque partie du rapport est construite par sa propre fonction (_embed_..., _section_...)."""
+    _PIECES.clear()
+    profil_brut = d.api_get(f"/players/{d.enc(tag)}")
+    if not profil_brut:
+        return f"Je ne trouve pas le joueur {tag}. Vérifie le tag (lettres et chiffres, sans espace).", []
+    nom = profil_brut.get("name", tag)
+    recents = lire_combats(d.api_get(f"/players/{d.enc(tag)}/battlelog"))
+    try:
+        tous, _ = maj_histo(tag, nom, recents)
+    except Exception as e:                                           # l'historique ne doit jamais bloquer le coaching
+        print(f"[Coach] historique indisponible : {e}", file=sys.stderr)
+        tous = recents
+    if len(tous) < len(recents):
+        tous = recents
+    if len(tous) < MIN_COMBATS:
+        return (f"{nom} : je n'ai trouvé que {len(tous)} combat{'s' if len(tous) > 1 else ''} récent{'s' if len(tous) > 1 else ''} en 1 contre 1 "
+                f"(il m'en faut au moins {MIN_COMBATS}). L'historique de l'API ne garde que les 25 derniers combats : "
+                "joue un peu puis relance la commande."), []
+    combats = recents if len(recents) >= MIN_COMBATS else tous         # « derniers combats » = ceux que l'API a gardés
+    profil = {c["id"]: c for c in profil_brut.get("cards") or []}
+    b = bilan(combats)
+    plans, mauvais, noires, z_plans, base_tous = betes_noires(tous)
+    el = elixir(tous)
+    statut_mo, mo = moments(tous)
+    ti = tilt(tous)
+    fa = fatigue(tous)
+    prio = Priorites()
+    termines = b["v"] + b["l"]
+    termines_tous = sum(1 for c in tous if c["win"] or c["loss"])
+    taux_def = 1 - base_tous
+    embeds = []
+    sections2 = []
+    ctx = SimpleNamespace(tag=tag, embeds=embeds, sections2=sections2, b=b, base_tous=base_tous, combats=combats, el=el, fa=fa, mauvais=mauvais, mo=mo, noires=noires, nom=nom, plans=plans, prio=prio, profil=profil, profil_brut=profil_brut, recents=recents, statut_mo=statut_mo, taux_def=taux_def, termines=termines, termines_tous=termines_tous, ti=ti, tous=tous, z_plans=z_plans)
+    _embed_bilan(ctx)
+    _deck_principal_joueur(ctx)
+    _section_niveaux(ctx)
+    _section_defaites(ctx)
+    _section_betes_noires(ctx)
+    _section_vitesse(ctx)
+    _section_elixir(ctx)
+    _section_mental(ctx)
+    _fin_embed_jeu(ctx)
+    _embed_historique(ctx)
+    _embeds_deck(ctx)
+    _embed_cartes(ctx)
+    _embed_plan(ctx)
+    return None, ctx.embeds
 
 
 # ========================
