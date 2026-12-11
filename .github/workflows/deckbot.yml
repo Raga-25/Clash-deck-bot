@@ -22,6 +22,9 @@ on:
 permissions:
   contents: write
 
+# Titre du lancement : le chef d'orchestre (declencheur.py) s'en sert pour savoir quelle tâche a tourné
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('dispatch {0}', inputs.mode) || format('cron {0}', github.event.schedule) }}
+
 # Une exécution à la fois pour chaque tâche
 concurrency:
   group: deckbot-${{ github.event.schedule || inputs.mode }}
