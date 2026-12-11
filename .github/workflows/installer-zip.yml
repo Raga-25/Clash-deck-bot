@@ -1,0 +1,102 @@
+name: Installer une mise à jour (zip)
+
+# Mode d'emploi (iPhone) :
+#   1. Ajoute le fichier « mise-a-jour-….zip » à la racine du dépôt (Add file → Upload files → Commit).
+#   2. Actions → « Installer une mise à jour (zip) » → Run workflow.
+# Garanties :
+#   - aucun fichier de données n'est copié ni supprimé : *.json, data/, historique/, assets/images/ sont toujours laissés tels quels ;
+#   - rien n'est effacé sauf les fichiers listés dans SUPPRIMER.txt (jamais des données) ;
+#   - le zip est refusé s'il n'est pas celui de ce dépôt (fichier témoin DeckBot.py absent).
+# Le jeton : pour modifier les fichiers .github/workflows, GitHub exige un jeton « fine-grained » avec
+#   Contents : Read and write + Workflows : Read and write, enregistré dans le secret INSTALL_TOKEN.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: installer-zip
+  cancel-in-progress: false
+
+jobs:
+  installer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.INSTALL_TOKEN || secrets.GH_PAT || github.token }}
+
+      - name: Vérifier et décompresser le zip
+        env:
+          MARQUEUR: DeckBot.py
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          zips=(mise-a-jour*.zip)
+          if [ ${#zips[@]} -ne 1 ]; then
+            echo "::error::Il faut exactement UN fichier mise-a-jour….zip à la racine du dépôt (trouvés : ${#zips[@]}). Rien n'a été modifié."
+            exit 1
+          fi
+          zip="${zips[0]}"
+          tmp=$(mktemp -d)
+          unzip -q "$zip" -d "$tmp"
+          src="$tmp"
+          contenu=("$tmp"/*)
+          if [ ${#contenu[@]} -eq 1 ] && [ -d "${contenu[0]}" ] && [ ! -f "$tmp/$MARQUEUR" ]; then src="${contenu[0]}"; fi
+          if [ ! -f "$src/$MARQUEUR" ]; then
+            echo "::error::Ce zip n'est pas celui de ce dépôt ($MARQUEUR absent). Rien n'a été modifié."
+            exit 1
+          fi
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+          echo "SRC=$src" >> "$GITHUB_ENV"
+
+      - name: Copier le code (jamais les données)
+        run: |
+          set -euo pipefail
+          tar -C "$SRC" -cf - \
+            --exclude='./.git' --exclude='*.json' --exclude='./data' --exclude='./historique' --exclude='./assets/images' \
+            --exclude='__pycache__' --exclude='./SUPPRIMER.txt' --exclude='./mise-a-jour*.zip' . | tar -xf -
+          # Fichiers devenus inutiles (liste du zip). Les données sont toujours protégées.
+          if [ -f "$SRC/SUPPRIMER.txt" ]; then
+            while IFS= read -r f || [ -n "$f" ]; do
+              f="$(printf '%s' "${f%%#*}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+              [ -z "$f" ] && continue
+              case "$f" in
+                *.json|data|data/*|historique|historique/*|assets|assets/*|*..*|/*|.git|.git/*|.gitignore|.github|.github/workflows|.github/workflows/)
+                  echo "Protégé, non supprimé : $f"; continue ;;
+              esac
+              if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+                git rm -q -r -- "$f"; echo "Supprimé : $f"
+              fi
+            done < "$SRC/SUPPRIMER.txt"
+          fi
+          # Fichiers __pycache__ enregistrés par erreur : retirés du dépôt (ce ne sont pas des données)
+          git ls-files -z | { grep -z '__pycache__/' || true; } | xargs -0 -r git rm -q --cached --
+          git rm -q -- "$ZIP"
+
+      - name: Enregistrer
+        run: |
+          set -uo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- . ':(exclude)*.json' ':(exclude)data' ':(exclude)historique' ':(exclude)assets/images'
+          echo "Fichiers modifiés :"
+          git diff --cached --stat
+          git commit -q -m "Mise à jour du code (installation du zip)" || { echo "Aucun changement."; exit 0; }
+          for essai in 1 2 3 4 5; do
+            sortie=""
+            if git pull -q --rebase origin "$GITHUB_REF_NAME" && sortie=$(git push origin "HEAD:$GITHUB_REF_NAME" 2>&1); then echo "Installation terminée."; exit 0; fi
+            echo "$sortie"
+            if echo "$sortie" | grep -qi "workflow"; then
+              echo "::error::GitHub refuse de modifier les fichiers .github/workflows avec ce jeton. Crée le secret INSTALL_TOKEN (jeton fine-grained : Contents + Workflows en lecture et écriture) puis relance. Rien n'a été modifié."
+              exit 1
+            fi
+            git rebase --abort 2>/dev/null || true
+            sleep $((essai * 5))
+          done
+          echo "::error::Envoi impossible après 5 essais. Rien n'a été modifié."
+          exit 1
