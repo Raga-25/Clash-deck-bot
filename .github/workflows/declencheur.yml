@@ -1,0 +1,36 @@
+name: Chef d'orchestre
+
+# Rattrape les lancements programmés que GitHub n'a pas faits (voir declencheur.py).
+# Appelé toutes les 10 minutes par le service de cron externe (workflow_dispatch) ; le `schedule` ci-dessous n'est qu'un filet de sécurité.
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: "Test : affiche ce qui serait déclenché, sans rien lancer"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: declencheur
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Rattraper les lancements manqués
+        env:
+          GH_TOKEN: ${{ secrets.DECLENCHEUR_TOKEN }}
+          DISCORD_WEBHOOK_LOGS: ${{ secrets.DISCORD_WEBHOOK_LOGS }}
+          DRY: ${{ inputs.dry && '--dry' || '' }}
+        run: python declencheur.py $DRY
