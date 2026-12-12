@@ -1,0 +1,145 @@
+name: Restaurer une sauvegarde
+
+# À lancer à la main seulement (Actions → « Restaurer une sauvegarde » → Run workflow).
+# Remet les fichiers de données (.json, et pour GTA les images) d'une sauvegarde de la branche « sauvegardes » dans la branche principale.
+# Avant de remplacer quoi que ce soit, l'état actuel est lui-même sauvegardé (archive « avant-restauration-… »),
+# donc une restauration peut toujours être annulée. Les fichiers absents de la sauvegarde ne sont pas touchés.
+on:
+  workflow_dispatch:
+    inputs:
+      sauvegarde:
+        description: "Date de la sauvegarde (ex. 2026-12-13), ou « derniere »"
+        required: true
+        default: "derniere"
+      fichier:
+        description: "Un seul fichier à restaurer (ex. data_paires.json ou historique/UV88RR0YR.json). Vide = tous"
+        required: false
+        default: ""
+      confirmer:
+        description: "Écris OUI pour confirmer"
+        required: true
+        default: "non"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sauvegarde
+  cancel-in-progress: false
+
+jobs:
+  restaurer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Vérifier la confirmation
+        env:
+          CONFIRMER: ${{ inputs.confirmer }}
+        run: |
+          if [ "$CONFIRMER" != "OUI" ]; then echo "Confirmation absente (écris OUI) : rien n'est fait."; exit 1; fi
+
+      - name: Checkout dépôt
+        uses: actions/checkout@v4
+
+      - name: Préparer la sauvegarde choisie
+        id: choix
+        env:
+          AUTRES_DONNEES: ""
+          SAUVEGARDE: ${{ inputs.sauvegarde }}
+          FICHIER: ${{ inputs.fichier }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/br /tmp/restaure && mkdir -p /tmp/br /tmp/restaure
+          git fetch --depth=1 origin sauvegardes || { echo "Branche « sauvegardes » introuvable : aucune sauvegarde n'existe encore."; exit 1; }
+          git archive FETCH_HEAD | tar -x -C /tmp/br
+          if [ "$SAUVEGARDE" = "derniere" ]; then
+            ARCHIVE=$(ls -1 /tmp/br/donnees-*.tar.gz | sort | tail -1)
+          else
+            ARCHIVE="/tmp/br/donnees-$SAUVEGARDE.tar.gz"
+          fi
+          if [ ! -f "$ARCHIVE" ]; then echo "Sauvegarde introuvable : $ARCHIVE. Disponibles :"; ls -1 /tmp/br/*.tar.gz; exit 1; fi
+          tar -xzf "$ARCHIVE" -C /tmp/restaure
+          if [ -n "$FICHIER" ]; then
+            FICHIER="${FICHIER#./}"
+            if [ ! -f "/tmp/restaure/$FICHIER" ]; then echo "« $FICHIER » n'est pas dans $(basename "$ARCHIVE")."; exit 1; fi
+            echo "$FICHIER" > /tmp/a_restaurer.txt
+          else
+            (cd /tmp/restaure && find . -type f | sed 's|^\./||' | sort) > /tmp/a_restaurer.txt
+          fi
+          # garde-fou : on ne restaure que des fichiers .json lisibles, jamais de code
+          python3 - <<'PY'
+          import json, os, sys
+          bad = []
+          for f in open("/tmp/a_restaurer.txt").read().split("\n"):
+              if not f:
+                  continue
+              autres = os.environ.get("AUTRES_DONNEES", "").split()
+              donnee = f.endswith(".json") or any(f == p or f.startswith(p.rstrip("/") + "/") for p in autres)
+              if not donnee or f.endswith((".py", ".yml", ".yaml", ".sh")) or ".." in f.split("/"):
+                  bad.append(f + " (pas un fichier de données)")
+                  continue
+              if not f.endswith(".json"):
+                  continue
+              try:
+                  json.load(open("/tmp/restaure/" + f, encoding="utf-8"))
+              except Exception as e:
+                  bad.append(f"{f} ({type(e).__name__})")
+          if bad:
+              print("Restauration annulée, fichiers refusés :\n" + "\n".join(bad))
+              sys.exit(1)
+          PY
+          echo "archive=$(basename "$ARCHIVE")" >> "$GITHUB_OUTPUT"
+          echo "À restaurer depuis $(basename "$ARCHIVE") :"; cat /tmp/a_restaurer.txt
+
+      - name: Sauvegarder l'état actuel avant de le remplacer
+        env:
+          AUTRES_DONNEES: ""
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          HEURE=$(date -u +%Y-%m-%d-%H%M)
+          { find . -path ./.git -prune -o -type f -name '*.json' -print
+            for p in $AUTRES_DONNEES; do if [ -e "$p" ]; then find "$p" -type f ! -name '.gitkeep' -print; fi; done; } \
+            | sed 's|^\./||' | sort -u > /tmp/actuels.txt
+          if [ -s /tmp/actuels.txt ]; then tar -czf "/tmp/br/avant-restauration-$HEURE.tar.gz" -T /tmp/actuels.txt; fi
+          { ls -1 /tmp/br/avant-restauration-*.tar.gz 2>/dev/null || true; } | sort | head -n -4 | xargs -r rm -f
+          cd /tmp/br
+          rm -rf .git
+          git init -q -b sauvegardes
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Copie avant restauration ($HEURE)"
+          git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" sauvegardes
+          echo "État actuel sauvegardé : avant-restauration-$HEURE.tar.gz"
+
+      - name: Restaurer et enregistrer
+        env:
+          ARCHIVE: ${{ steps.choix.outputs.archive }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          appliquer() {
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              mkdir -p "$(dirname "$f")"
+              cp "/tmp/restaure/$f" "$f"
+            done < /tmp/a_restaurer.txt
+          }
+          appliquer
+          git add -A -- $(cat /tmp/a_restaurer.txt)
+          if git diff --cached --quiet; then echo "Les fichiers sont déjà identiques à la sauvegarde : rien à changer."; exit 0; fi
+          git commit -q -m "Restauration de $(wc -l < /tmp/a_restaurer.txt) fichier(s) depuis $ARCHIVE"
+          for essai in 1 2 3 4 5; do
+            if git push origin "HEAD:$GITHUB_REF_NAME"; then echo "Restauration enregistrée."; exit 0; fi
+            echo "Push refusé (un autre workflow a écrit entre-temps), nouvel essai $essai/5..."
+            git fetch origin "$GITHUB_REF_NAME"
+            git reset -q --hard "origin/$GITHUB_REF_NAME"
+            appliquer
+            git add -A -- $(cat /tmp/a_restaurer.txt)
+            git diff --cached --quiet && { echo "Rien à changer."; exit 0; }
+            git commit -q -m "Restauration de $(wc -l < /tmp/a_restaurer.txt) fichier(s) depuis $ARCHIVE"
+            sleep $((essai * 5))
+          done
+          echo "Impossible d'enregistrer après 5 essais."; exit 1

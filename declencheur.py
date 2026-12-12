@@ -48,7 +48,7 @@ ENTREES = {
     "deckbot.yml": lambda c: {"mode": mode_deckbot(c)},
     "gta6-encyclopedia.yml": lambda c: {"operation": "collecte" if c == "17 7 * * *" else "publication_seule"},
 }
-FICHIERS_IGNORES = {"tests.yml", "install-project.yml", "sonde_hof.yml", "verif_cartes.yml", "declencheur.yml", "installer-zip.yml"}
+FICHIERS_IGNORES = {"tests.yml", "install-project.yml", "sonde_hof.yml", "verif_cartes.yml", "declencheur.yml", "installer-zip.yml", "restaurer-sauvegarde.yml"}
 
 
 # ---------- cron ----------

@@ -48,8 +48,9 @@ DOSSIER = os.environ.get("DECKBOT_DIR", ".")
 API_BASE = "https://proxy.royaleapi.dev/v1"
 DISCORD_API = "https://discord.com/api/v10"
 
-NB_JOUEURS = 150                   # joueurs lus pour le classé et la voie des trophées
-NB_CLANS = 20                      # meilleurs clans de guerre dont on lit les membres
+NB_JOUEURS = 150                   # joueurs lus pour la voie des trophées (classement)
+NB_JOUEURS_CLASSE = 450            # joueurs lus pour le classé (Parcours des légendes) : plus de combats par deck
+NB_CLANS = 60                      # meilleurs clans de guerre dont on lit les membres (≈ 3 000 joueurs)
 LOCALISATION_FRANCE = 57000087     # classement de secours (France)
 
 MODES = {
@@ -270,7 +271,7 @@ def _joueurs_a_lire_base(mode):
                    f"/locations/{LOCALISATION_FRANCE}/pathoflegend/players"]
     for chemin in chemins:
         print(f"[{mode}] essai du classement {chemin}", file=sys.stderr)
-        data = api_get(chemin, {"limit": NB_JOUEURS})
+        data = api_get(chemin, {"limit": NB_JOUEURS_CLASSE if mode == "classe" else NB_JOUEURS})
         items = (data or {}).get("items") or []
         if items:
             return [it["tag"] for it in items if it.get("tag")]

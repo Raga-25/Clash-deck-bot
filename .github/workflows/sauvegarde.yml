@@ -1,0 +1,135 @@
+name: Sauvegarde des données
+
+# Chaque dimanche : copie compressée de tous les fichiers .json du dépôt (données collectées, historiques...)
+# dans la branche « sauvegardes ». Les 8 dernières semaines sont gardées. Rien n'est modifié dans la branche principale.
+# Alerte dans le salon des logs si un fichier est illisible ou si les données ont fortement diminué.
+on:
+  schedule:
+    - cron: '37 3 * * 0'     # dimanche 3h37 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sauvegarde
+  cancel-in-progress: false
+
+jobs:
+  sauvegarde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout dépôt
+        uses: actions/checkout@v4
+
+      - name: Contrôler et compresser les données
+        id: archive
+        env:
+          AUTRES_DONNEES: ""
+        run: |
+          set -euo pipefail
+          DATE=$(date -u +%Y-%m-%d)
+          ARCHIVE="donnees-$DATE.tar.gz"
+          # tous les .json, plus les autres fichiers de données du dépôt (AUTRES_DONNEES : dossiers ou fichiers)
+          { find . -path ./.git -prune -o -type f -name '*.json' -print
+            for p in $AUTRES_DONNEES; do if [ -e "$p" ]; then find "$p" -type f ! -name '.gitkeep' -print; fi; done; } \
+            | sed 's|^\./||' | sort -u > /tmp/liste.txt
+          NB=$(wc -l < /tmp/liste.txt)
+          if [ "$NB" -eq 0 ]; then echo "Aucun fichier .json trouvé : rien à sauvegarder."; exit 1; fi
+          # fichiers illisibles (JSON cassé) : on sauvegarde quand même, mais on prévient
+          python3 - <<'PY' > /tmp/illisibles.txt
+          import json
+          for f in open("/tmp/liste.txt").read().split("\n"):
+              if not f.endswith(".json"):
+                  continue
+              try:
+                  json.load(open(f, encoding="utf-8"))
+              except Exception as e:
+                  print(f"{f} ({type(e).__name__})")
+          PY
+          tar -czf "/tmp/$ARCHIVE" -T /tmp/liste.txt
+          BRUT=$(xargs -d '\n' du -cb < /tmp/liste.txt | tail -1 | cut -f1)
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+          echo "brut=$BRUT" >> "$GITHUB_OUTPUT"
+          if [ -s /tmp/illisibles.txt ]; then echo "illisibles=1" >> "$GITHUB_OUTPUT"; fi
+          echo "$NB fichiers, $BRUT octets → $(stat -c %s "/tmp/$ARCHIVE") octets compressés"
+
+      - name: Ranger dans la branche « sauvegardes »
+        id: branche
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.archive }}
+          BRUT: ${{ steps.archive.outputs.brut }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          GARDER=8
+          rm -rf /tmp/br && mkdir -p /tmp/br
+          # sauvegardes déjà présentes (si la branche existe)
+          if git fetch --depth=1 origin sauvegardes 2>/dev/null; then
+            git archive FETCH_HEAD | tar -x -C /tmp/br
+          fi
+          # taille brute de la dernière sauvegarde (pour repérer une perte de données)
+          AVANT=0
+          if [ -f /tmp/br/tailles.txt ]; then AVANT=$(tail -1 /tmp/br/tailles.txt | cut -d' ' -f2); fi
+          cp "/tmp/$ARCHIVE" /tmp/br/
+          grep -v "^${ARCHIVE} " /tmp/br/tailles.txt 2>/dev/null > /tmp/tailles.txt || true
+          echo "$ARCHIVE $BRUT" >> /tmp/tailles.txt
+          mv /tmp/tailles.txt /tmp/br/tailles.txt
+          # on ne garde que les GARDER dernières semaines (les copies « avant-restauration » sont gardées à part, 4 au plus)
+          { ls -1 /tmp/br/donnees-*.tar.gz 2>/dev/null || true; } | sort | head -n -$GARDER | xargs -r rm -f
+          { ls -1 /tmp/br/avant-restauration-*.tar.gz 2>/dev/null || true; } | sort | head -n -4 | xargs -r rm -f
+          sort -o /tmp/br/tailles.txt /tmp/br/tailles.txt
+          awk 'NR==FNR{ok[$1]=1;next} ($1 in ok)' <(ls -1 /tmp/br | grep '\.tar\.gz$') /tmp/br/tailles.txt > /tmp/t && mv /tmp/t /tmp/br/tailles.txt
+          {
+            echo "# Sauvegardes des données"
+            echo
+            echo "Une archive par semaine (8 semaines gardées). Pour restaurer : workflow « Restaurer une sauvegarde »."
+            echo
+            for f in $(ls -1r /tmp/br/*.tar.gz); do echo "- $(basename "$f") : $(du -h "$f" | cut -f1)"; done
+            if [ -s /tmp/illisibles.txt ]; then echo; echo "⚠️ Fichiers illisibles dans la dernière archive :"; sed 's/^/- /' /tmp/illisibles.txt; fi
+          } > /tmp/br/README.md
+          # une seule version de la branche (pas d'historique qui grossit)
+          cd /tmp/br
+          git init -q -b sauvegardes
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Sauvegarde du $(date -u +%Y-%m-%d)"
+          git push -q --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" sauvegardes
+          echo "Sauvegarde rangée. Archives présentes :"; ls -1 *.tar.gz
+          # alerte si les données ont diminué de plus de moitié depuis la semaine précédente
+          if [ "$AVANT" -gt 0 ] && [ "$BRUT" -lt $((AVANT / 2)) ]; then
+            echo "baisse=$AVANT → $BRUT octets" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prévenir en cas de problème dans les données
+        if: steps.branche.outputs.baisse != '' || steps.archive.outputs.illisibles == '1'
+        env:
+          WEBHOOK_LOGS: ${{ secrets.DISCORD_WEBHOOK_LOGS }}
+          BAISSE: ${{ steps.branche.outputs.baisse }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          MSG=""
+          if [ -s /tmp/illisibles.txt ]; then MSG="Fichiers illisibles : $(paste -sd ', ' /tmp/illisibles.txt)"; fi
+          if [ -n "$BAISSE" ]; then MSG="$MSG
+          Les données ont diminué de plus de moitié depuis la semaine dernière ($BAISSE)."; fi
+          if [ -n "$MSG" ] && [ -n "$WEBHOOK_LOGS" ]; then
+            jq -n --arg t "⚠️ **Sauvegarde ${GITHUB_REPOSITORY#*/}** : $MSG
+          La sauvegarde de la semaine précédente est toujours disponible.
+          $RUN_URL" '{username: "Alerte bots", content: $t}' \
+              | curl -sS -X POST -H "Content-Type: application/json" -d @- "$WEBHOOK_LOGS" || true
+          fi
+
+      - name: Alerte en cas d'erreur
+        if: failure()
+        env:
+          WEBHOOK_LOGS: ${{ secrets.DISCORD_WEBHOOK_LOGS }}
+          WORKFLOW: ${{ github.workflow }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -n "$WEBHOOK_LOGS" ]; then
+            jq -n --arg t "❌ **$WORKFLOW** a échoué
+          $RUN_URL" '{username: "Alerte bots", content: $t}' \
+              | curl -sS -X POST -H "Content-Type: application/json" -d @- "$WEBHOOK_LOGS" || true
+          fi
