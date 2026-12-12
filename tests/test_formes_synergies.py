@@ -53,7 +53,7 @@ class Synergies(unittest.TestCase):
 
     def test_synergie_avec_formes_et_repli(self):
         syn = d.calculer_synergies(self.paires)
-        self.assertEqual(syn["version"], 2)
+        self.assertEqual(syn["version"], 3)
         kf = "1:h-2:e"
         self.assertIn(kf, syn["formes"]["global"])
         # la paire Chevalier héros + évo vaut plus que la paire sans forme

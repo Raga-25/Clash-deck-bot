@@ -73,9 +73,16 @@ MIN_PARTIES_CARTE = 100            # une carte doit avoir au moins 100 parties p
 LISSAGE = 100                      # lissage du winrate des cartes
 MAX_NIVEAUX_MANQUANTS = 3          # on ne conseille pas une carte à plus de 3 niveaux du max
 NB_CHANGEMENTS = 2                 # au plus 2 cartes changées
-GAIN_MINIMUM = 0.003               # gain estimé minimum (0,4 point) pour remplacer une carte très sous-niveau
+GAIN_MINIMUM = 0.008               # gain estimé minimum (0,8 point) pour remplacer une carte très sous-niveau
 EVO_PERTE = 0.01                 # retirer une carte en évolution coûte 1 point d'estimation du deck : il faut que le deck soit vraiment mieux
-GAIN_MINIMUM_NIVEAU_OK = 0.005     # pour remplacer une carte correctement montée : gain de 0,5 point sur le deck (≈ 4 points d'écart de winrate entre les deux cartes, la note est une moyenne sur 8 cartes)
+GAIN_MINIMUM_NIVEAU_OK = 0.015     # pour remplacer une carte correctement montée : gain de 1,5 point sur le deck.
+# Mesuré le 12/12/2026 sur 37 decks joués plus de 150 fois en Classé : l'estimation à partir des cartes se trompe de 3,5 points
+# en moyenne (dont 2,5 de hasard d'échantillon). Un gain estimé de 0,5 point était donc invérifiable : on ne propose plus que
+# des changements nettement au-dessus de cette erreur.
+GAIN_MINIMUM_DECK_CONNU = 0.025    # deck déjà joué au moins 150 fois chez les meilleurs : son vrai winrate est connu, il faut encore plus
+MIN_PARTIES_DECK_CONNU = 150
+MIN_PARTIES_REEL = 100             # à partir de 100 parties du deck exact, son vrai winrate entre dans le winrate affiché
+POIDS_ESTIMATION = 400             # l'estimation à partir des cartes « vaut » environ 400 parties réelles (erreur ≈ 2,5 points)
 BONUS_FAIBLESSE = 0.004            # une faiblesse de structure corrigée (ex. défense aérienne fragile) vaut 0,4 point sur la note du deck
 PENALITE_NIVEAU = 0.008            # estimation : -0,8 point par niveau manquant et par carte (avant moyenne sur 8 cartes)
 PENALITE_NIVEAU_EXTRA = 0.006      # en plus, -0,6 point par niveau manquant au-delà de 4 (une carte très sous-niveau s'effondre)
@@ -93,15 +100,19 @@ MIN_CARTES_COMMUNES = 5                # et partager au moins 5 cartes avec le t
 FENETRE_PAIRES_JOURS = 21          # les paires des 21 derniers jours comptent
 MIN_PARTIES_PAIRE = 150            # une paire doit avoir au moins 150 parties (tous modes) pour compter
 MIN_PARTIES_PAIRE_MODE = 40        # pour avoir sa propre valeur dans un mode
-LISSAGE_SYNERGIE = 300             # plus la paire a de parties, moins on la rapproche de zéro
-POIDS_SYNERGIE = 0.25              # poids de la synergie dans l'estimation d'un deck (les 28 paires d'un même bon deck gagnent toutes : on ne les additionne pas en plein)
+LISSAGE_SYNERGIE = 300             # valeur de secours : le lissage réel est mesuré à chaque calcul (voir lissage_mesure)
+LISSAGES_TESTES = (50, 100, 200, 300, 500, 800, 1200, 2000, 3000)
+Z_CITATION = 4.0                   # une paire n'est citée que si son écart dépasse nettement le hasard : 4 erreurs-types, car on teste environ 2 000 paires
+COMBATS_METHODE_DECK = 40000       # combats enregistrés avec la « force attendue du deck » avant d'utiliser le calcul corrigé
+POIDS_SYNERGIE = 0.1               # poids de la synergie dans l'estimation d'un deck. Réduit de 0,25 à 0,1 le 12/12/2026 : testées sur
+                                   # des jours non utilisés pour les calculer, les synergies n'amélioraient pas l'estimation de façon mesurable.
 PLAFOND_PAIRE = 0.03               # une paire ne compte jamais pour plus de 3 points
 PLAFOND_BONUS = 0.03               # et la synergie totale d'un deck ne dépasse pas 3 points
 MIN_PARTIES_PAIRE_FORME = 80       # une paire « avec formes » (ex. Chevalier héros + Mega Chevalier évo) : au moins 80 parties (tous modes)
 MIN_PARTIES_PAIRE_FORME_MODE = 30  # et 30 parties pour avoir sa propre valeur dans un mode
 MIN_PARTIES_HORS_PAIRE_FORME = 20  # parties de chaque variante hors de la paire pour juger l'écart
 MIN_PARTIES_DECK_FORME = 15        # un deck avec ses formes exactes (mêmes évolutions / héros) : au moins 15 parties pour être cité
-SEUIL_CITATION = 0.005             # une paire n'est citée que si elle pèse au moins 0,5 point
+SEUIL_CITATION = 0.01              # une paire n'est citée que si elle pèse au moins 1 point (après lissage) et dépasse le hasard (Z_CITATION)
 
 CARTES_VICTOIRE = {
     "Hog Rider", "Royal Hogs", "Royal Giant", "Giant", "Goblin Giant", "Elixir Golem",
@@ -349,6 +360,17 @@ def joueurs_a_lire(mode):
         return base
 
 
+def _winrates_attendus(data):
+    """(winrate lissé de chaque carte, winrate moyen du mode) d'après les données déjà enregistrées ; (_, None) si trop peu."""
+    try:
+        stats, p0, combats = stats_cartes(data)
+    except Exception:
+        return {}, None
+    if combats < MIN_COMBATS_MODE:
+        return {}, None
+    return {i: s["wr"] for i, s in stats.items() if s["games"] >= MIN_PARTIES_CARTE}, p0
+
+
 def collecter(mode, tags, data, paires=None):
     """Ajoute les nouveaux combats des joueurs (stats par carte). Renvoie leur nombre."""
     types = MODES[mode]["types"]
@@ -359,6 +381,7 @@ def collecter(mode, tags, data, paires=None):
     with ThreadPoolExecutor(max_workers=10) as ex:
         logs = list(ex.map(lire, tags))
     nouveaux = 0
+    attendus = None                         # winrate de chaque carte AVANT cette collecte (pour la force attendue des decks)
     for tag, combats in logs:
         derniere = data["last"].get(tag, "")
         plus_recent = derniere
@@ -389,8 +412,12 @@ def collecter(mode, tags, data, paires=None):
                 e[1] += 1 if c1 > c2 else 0
                 data["cards"][str(c["id"])] = [c.get("name", "?"), c.get("elixirCost") or 0]
             if paires is not None:
+                if attendus is None:
+                    attendus = _winrates_attendus(data)
+                wr_att, p0_att = attendus
+                attendu = sum(wr_att.get(c["id"], p0_att) for c in cartes) / len(cartes) if p0_att is not None else None
                 compter_paires(paires, jour, mode, sorted(c["id"] for c in cartes), c1 > c2,
-                               {c["id"]: forme_carte(c) for c in cartes})
+                               {c["id"]: forme_carte(c) for c in cartes}, attendu)
                 compter_duel(jour, mode, cartes, adv.get("cards") or [], c1 > c2)
                 compter_formes(jour, mode, cartes, c1 > c2)
             nouveaux += 1
@@ -732,11 +759,16 @@ def cle_paire_formes(a, b, formes):
     return f"{variante(a, formes)}-{variante(b, formes)}"
 
 
-def compter_paires(paires, jour, mode, ids, victoire, formes=None):
+def compter_paires(paires, jour, mode, ids, victoire, formes=None, attendu=None):
     """Ajoute un combat aux compteurs : cartes seules et 28 paires de cartes du deck.
-    Avec `formes` ({id: 'n'|'e'|'h'}), compte aussi les variantes non normales (« cf ») et les paires qui en contiennent (« pf »)."""
+    Avec `formes` ({id: 'n'|'e'|'h'}), compte aussi les variantes non normales (« cf ») et les paires qui en contiennent (« pf »).
+    Avec `attendu` (winrate attendu du deck d'après ses 8 cartes), chaque paire garde aussi la somme de ces attendus :
+    la synergie pourra alors être mesurée « en plus de la force du deck » (une paire ne paraît plus bonne juste parce que
+    les 6 autres cartes de son deck sont bonnes)."""
     m = paires["days"].setdefault(jour, {}).setdefault(mode, {"b": 0, "w": 0, "c": {}, "p": {}})
     v = 1 if victoire else 0
+    if attendu is not None:
+        m["be"] = m.get("be", 0) + 1
     if mode in ("classe", "voie"):
         e = _DECKS_DU_JOUR.setdefault(jour, {}).setdefault(mode, {}).setdefault(",".join(str(i) for i in sorted(ids)), [0, 0])
         e[0] += 1
@@ -755,6 +787,11 @@ def compter_paires(paires, jour, mode, ids, victoire, formes=None):
             e = m["p"].setdefault(f"{a}-{b}", [0, 0])
             e[0] += 1
             e[1] += v
+            if attendu is not None:
+                if len(e) == 2:
+                    e += [0, 0.0]                   # [parties, victoires, parties avec attendu, somme des attendus]
+                e[2] += 1
+                e[3] = round(e[3] + attendu, 4)
             if formes is not None and (formes.get(a, "n") != "n" or formes.get(b, "n") != "n"):
                 e = m.setdefault("pf", {}).setdefault(cle_paire_formes(a, b, formes), [0, 0])
                 e[0] += 1
@@ -821,10 +858,10 @@ def _somme(paires, modes):
                 e = cartes.setdefault(k, [0, 0])
                 e[0] += g
                 e[1] += v
-            for k, (g, v) in m["p"].items():
+            for k, x in m["p"].items():
                 e = duos.setdefault(k, [0, 0])
-                e[0] += g
-                e[1] += v
+                e[0] += x[0]
+                e[1] += x[1]
     return b, w, cartes, duos
 
 
@@ -902,7 +939,7 @@ def _lifts_formes(b, w, cartes, cf, pf, minimum):
     return res
 
 
-def calculer_synergies_formes(paires, glob, modes_base):
+def calculer_synergies_formes(paires, glob, modes_base, lissage=LISSAGE_SYNERGIE):
     """Synergie de chaque paire AVEC formes. Chaque valeur est rapprochée de la synergie de la paire sans forme
     (celle du mode, sinon la globale) quand elle a peu de parties : sans assez de données, on retombe sur l'ancien calcul."""
     tous = set(MODES)
@@ -916,7 +953,7 @@ def calculer_synergies_formes(paires, glob, modes_base):
     gl = {}
     for k, (g, brut) in _lifts_formes(b, w, cartes, cf, pf, MIN_PARTIES_PAIRE_FORME).items():
         ref = glob.get(base(k), 0.0)
-        gl[k] = round((brut * g + LISSAGE_SYNERGIE * ref) / (g + LISSAGE_SYNERGIE), 4)
+        gl[k] = round((brut * g + lissage * ref) / (g + lissage), 4)
     par_mode = {}
     for nom in MODES:
         bm, wm, cm, _ = _somme(paires, {nom})
@@ -924,30 +961,129 @@ def calculer_synergies_formes(paires, glob, modes_base):
         res = {}
         for k, (g, brut) in _lifts_formes(bm, wm, cm, cfm, pfm, MIN_PARTIES_PAIRE_FORME_MODE).items():
             ref = modes_base.get(nom, {}).get(base(k), glob.get(base(k), 0.0))
-            res[k] = round((brut * g + LISSAGE_SYNERGIE * ref) / (g + LISSAGE_SYNERGIE), 4)
+            res[k] = round((brut * g + lissage * ref) / (g + lissage), 4)
         par_mode[nom] = res
     return {"global": gl, "modes": par_mode}
 
 
+def _somme_deck(paires, modes):
+    """Comme _somme, mais seulement les combats enregistrés avec la force attendue du deck.
+    Renvoie (combats, {carte: [g, v, somme_attendus]}, {paire: [g, v, somme_attendus]}).
+    Les totaux d'une carte se déduisent de ses 7 paires dans chaque combat (somme des paires / 7)."""
+    b = 0
+    duos = {}
+    for jour in paires["days"].values():
+        for nom, m in jour.items():
+            if nom not in modes:
+                continue
+            b += m.get("be", 0)
+            for k, x in m["p"].items():
+                if len(x) < 4 or not x[2]:
+                    continue
+                e = duos.setdefault(k, [0, 0, 0.0])
+                # seules les parties avec attendu comptent ; leurs victoires sont estimées au prorata (les deux séries sont mêlées
+                # seulement le jour où la nouvelle collecte a commencé)
+                e[0] += x[2]
+                e[1] += x[1] * x[2] / x[0]
+                e[2] += x[3]
+    cartes = {}
+    for k, (g, v, att) in duos.items():
+        for c in k.split("-"):
+            e = cartes.setdefault(c, [0.0, 0.0, 0.0])
+            e[0] += g / 7
+            e[1] += v / 7
+            e[2] += att / 7
+    return b, cartes, duos
+
+
+def _lifts_deck(cartes, duos, minimum):
+    """Écart brut de chaque paire « en plus de la force de son deck » : (victoires − attendu) moyen avec la paire,
+    moins celui de chaque carte jouée sans l'autre."""
+    res = {}
+    for k, (g, v, att) in duos.items():
+        if g < minimum:
+            continue
+        a, c = k.split("-")
+        ca, cc = cartes.get(a), cartes.get(c)
+        if not ca or not cc:
+            continue
+        ga, gc = ca[0] - g, cc[0] - g
+        if ga < 30 or gc < 30:
+            continue
+        r_paire = (v - att) / g
+        r_a = (ca[1] - v - (ca[2] - att)) / ga
+        r_c = (cc[1] - v - (cc[2] - att)) / gc
+        res[k] = (g, r_paire - (r_a + r_c) / 2)
+    return res
+
+
+def lissage_mesure(paires, methode):
+    """Lissage qui prédit le mieux : on calcule les écarts bruts sur les jours pairs, on les lisse avec chaque valeur testée,
+    et on garde celle qui prédit le mieux les écarts des jours impairs (et inversement). Plus les données sont bruitées,
+    plus le lissage retenu est fort. Renvoie LISSAGE_SYNERGIE s'il n'y a pas assez de données."""
+    jours = sorted(paires["days"])
+    if len(jours) < 6:
+        return LISSAGE_SYNERGIE
+    erreurs = {k: 0.0 for k in LISSAGES_TESTES}
+    n = 0
+    for app, test in ((jours[0::2], jours[1::2]), (jours[1::2], jours[0::2])):
+        A, B = ({"days": {j: paires["days"][j] for j in sel}} for sel in (app, test))
+        la, lb = (_lifts_globaux(x, methode, MIN_PARTIES_PAIRE // 2) for x in (A, B))
+        communs = [k for k in la if k in lb]
+        n += len(communs)
+        for lis in LISSAGES_TESTES:
+            erreurs[lis] += sum((la[k][1] * la[k][0] / (la[k][0] + lis) - lb[k][1]) ** 2 for k in communs)
+    if n < 200:
+        return LISSAGE_SYNERGIE
+    return min(LISSAGES_TESTES, key=lambda k: erreurs[k])
+
+
+def _lifts_globaux(paires, methode, minimum, modes=None):
+    modes = modes or set(MODES)
+    if methode == "deck":
+        _, cartes, duos = _somme_deck(paires, modes)
+        return _lifts_deck(cartes, duos, minimum)
+    b, w, cartes, duos = _somme(paires, modes)
+    return _lifts(b, w, cartes, duos, minimum)
+
+
+def _citable(g, brut, lisse, p=0.55):
+    """La paire peut être citée : écart lissé d'au moins 1 point, et écart brut au-delà du hasard (Z_CITATION erreurs-types)."""
+    return abs(lisse) >= SEUIL_CITATION and abs(brut) / math.sqrt(p * (1 - p) / g) >= Z_CITATION
+
+
 def calculer_synergies(paires):
     """Synergie de chaque paire fréquente : globale (tous modes) et propre à chaque mode.
-    La valeur de chaque mode est rapprochée de la valeur globale quand elle a peu de parties."""
+    - Méthode « deck » (dès que COMBATS_METHODE_DECK combats ont leur force attendue) : écart de la paire en plus de la force
+      de son deck ; sinon méthode « cartes » (ancienne) : écart par rapport à ce que laissent attendre ses deux cartes.
+    - Le lissage est mesuré sur les données (lissage_mesure) au lieu d'être fixé à la main.
+    - « citables » : paires assez fiables pour être citées dans les messages."""
     tous = set(MODES)
-    b, w, cartes, duos = _somme(paires, tous)
-    glob = {}
-    for k, (g, brut) in _lifts(b, w, cartes, duos, MIN_PARTIES_PAIRE).items():
-        glob[k] = brut * g / (g + LISSAGE_SYNERGIE)
+    be, _, _ = _somme_deck(paires, tous)
+    methode = "deck" if be >= COMBATS_METHODE_DECK else "cartes"
+    lissage = lissage_mesure(paires, methode)
+    b, _, _, _ = _somme(paires, tous)
+    glob, citables = {}, {"global": [], "modes": {}}
+    for k, (g, brut) in _lifts_globaux(paires, methode, MIN_PARTIES_PAIRE).items():
+        glob[k] = brut * g / (g + lissage)
+        if _citable(g, brut, glob[k]):
+            citables["global"].append(k)
     modes = {}
     for nom in MODES:
-        bm, wm, cm, dm = _somme(paires, {nom})
-        res = {}
-        for k, (g, brut) in _lifts(bm, wm, cm, dm, MIN_PARTIES_PAIRE_MODE).items():
+        res, cit = {}, []
+        for k, (g, brut) in _lifts_globaux(paires, methode, MIN_PARTIES_PAIRE_MODE, {nom}).items():
             ref = glob.get(k, 0.0)
-            res[k] = round((brut * g + LISSAGE_SYNERGIE * ref) / (g + LISSAGE_SYNERGIE), 4)
+            res[k] = round((brut * g + lissage * ref) / (g + lissage), 4)
+            if _citable(g, brut, res[k]):
+                cit.append(k)
         modes[nom] = res
+        citables["modes"][nom] = sorted(cit)
+    citables["global"].sort()
     glob = {k: round(v, 4) for k, v in glob.items()}
-    return {"version": 2, "ts": maintenant_utc().isoformat(), "fenetre_jours": FENETRE_PAIRES_JOURS,
-            "combats": b, "global": glob, "modes": modes, "formes": calculer_synergies_formes(paires, glob, modes)}
+    return {"version": 3, "ts": maintenant_utc().isoformat(), "fenetre_jours": FENETRE_PAIRES_JOURS,
+            "combats": b, "methode": methode, "combats_methode_deck": be, "lissage": lissage,
+            "global": glob, "modes": modes, "citables": citables,
+            "formes": calculer_synergies_formes(paires, glob, modes, lissage)}
 
 
 def commande_synergies():
@@ -958,6 +1094,9 @@ def commande_synergies():
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(syn, f, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     os.replace(tmp, chemin)
+    print(f"Synergies : méthode « {syn['methode']} » ({syn['combats_methode_deck']} combats avec force du deck, "
+          f"il en faut {COMBATS_METHODE_DECK}), lissage mesuré {syn['lissage']}, "
+          f"paires citables : {len(syn['citables']['global'])} globales")
     print(f"Synergies : {syn['combats']} combats, {len(syn['global'])} paires globales, "
           + ", ".join(f"{m} {len(v)}" for m, v in syn["modes"].items())
           + f" · paires avec formes : {len(syn['formes']['global'])} globales, "
@@ -1020,8 +1159,12 @@ def lignes_synergie(ids, syn, mode, nom, formes=None):
     def libelle(i):
         return nom(i) + ETIQUETTE_FORME.get(f.get(i, "n"), "")
 
+    cit = syn.get("citables")
+    if cit is not None:                      # fichier récent : seules les paires assez fiables peuvent être citées
+        permises = set(cit.get("modes", {}).get(mode, [])) | set(cit.get("global", []))
     paires = sorted(((synergie_paire(ids[i], ids[j], syn, mode, f), ids[i], ids[j])
-                     for i in range(len(ids)) for j in range(i + 1, len(ids))), key=lambda x: x[0])
+                     for i in range(len(ids)) for j in range(i + 1, len(ids))
+                     if cit is None or f"{min(ids[i], ids[j])}-{max(ids[i], ids[j])}" in permises), key=lambda x: x[0])
     res = []
     if paires and paires[-1][0] >= SEUIL_CITATION:
         v, a, b = paires[-1]
@@ -1231,6 +1374,18 @@ def niveaux_manquants(i, profil):
     return manque(profil[i]) if i in profil else NIVEAUX_CARTE_ABSENTE
 
 
+def winrate_retenu(ids, score, deck, stats, p0, profil):
+    """Winrate affiché : l'estimation à partir des cartes, mêlée au VRAI winrate du deck exact quand il a assez de parties chez les
+    meilleurs (plus il a de parties, plus le réel compte). Le réel est corrigé de tes niveaux (les meilleurs ont leurs cartes au max).
+    Renvoie (winrate, parties_réelles ou 0)."""
+    if not deck or deck.get("type") != "exact" or deck["g"] < MIN_PARTIES_REEL:
+        return score, 0
+    penalite = note_deck(ids, stats, p0, None) - score if profil else 0.0
+    reel = deck["w"] / deck["g"] - max(0.0, penalite)
+    g = deck["g"]
+    return (POIDS_ESTIMATION * score + g * reel) / (POIDS_ESTIMATION + g), g
+
+
 def note_deck(ids, stats, p0, profil):
     total = 0.0
     for i in ids:
@@ -1257,8 +1412,9 @@ def bonus_structure(avant, apres, stats):
     return BONUS_FAIBLESSE * len(corrigees)
 
 
-def ameliorer(ids, evo, stats, p0, profil, exclues=()):
+def ameliorer(ids, evo, stats, p0, profil, exclues=(), deck_connu=False):
     """Remplacements proposés : renvoie (nouveau_deck, [(sortant, entrant)]).
+    `deck_connu` : le deck exact a déjà beaucoup de parties chez les meilleurs ; on exige alors un gain plus grand.
     On compare deux façons de faire : changer une carte puis une autre (glouton), ou les deux changements ensemble
     (une paire de cartes peut valoir plus que la somme de ses morceaux) ; on garde la meilleure."""
     cartes = list(ids)
@@ -1270,7 +1426,7 @@ def ameliorer(ids, evo, stats, p0, profil, exclues=()):
 
     def seuil(sortant):
         sous_niveau = bool(profil) and sortant in profil and manque(profil[sortant]) >= NIVEAUX_MANQUANTS_ALERTE
-        return GAIN_MINIMUM if sous_niveau else GAIN_MINIMUM_NIVEAU_OK
+        return GAIN_MINIMUM if sous_niveau else (GAIN_MINIMUM_DECK_CONNU if deck_connu else GAIN_MINIMUM_NIVEAU_OK)
 
     # --- glouton
     glouton, evo_g, pool_g, nets = list(cartes), list(evo), set(pool), 0.0
@@ -2084,8 +2240,14 @@ def _partie_tes_cartes(ctx):
             lignes.append(f"{nom_carte(i)}{' ✨' if evo[pos] else ''} — `{100 * s['wr']:.1f}%`")
         else:
             lignes.append(f"{nom_carte(i)}{' ✨' if evo[pos] else ''} — peu de données")
-    sections += [f"**{etiquette(score, p0)}** · winrate estimé `≈{100 * score:.1f}%` "
-                f"(moyenne du mode : `{100 * p0:.1f}%`)\n💧 Élixir moyen : `{el_avant:.1f}`\n-# {combats} combats analysés · {nom_mode} · confiance {niveau_confiance(ids, stats, combats, deck_complet)}"
+    retenu, g_reel = winrate_retenu(ids, score, deck_complet, stats, p0, profil)
+    if g_reel:
+        tete = (f"**{etiquette(retenu, p0)}** · winrate `≈{100 * retenu:.1f}%` (moyenne du mode : `{100 * p0:.1f}%`)\n"
+                f"-# Mélange du **vrai** résultat de ce deck chez les meilleurs ({g_reel} parties) et de l'estimation à partir des cartes "
+                f"(`≈{100 * score:.1f}%`) ; plus le deck a de parties, plus le vrai résultat compte")
+    else:
+        tete = f"**{etiquette(score, p0)}** · winrate estimé `≈{100 * score:.1f}%` (moyenne du mode : `{100 * p0:.1f}%`)"
+    sections += [tete + f"\n💧 Élixir moyen : `{el_avant:.1f}`\n-# {combats} combats analysés · {nom_mode} · confiance {niveau_confiance(ids, stats, combats, deck_complet)}"
                 + f"\n-# {ligne_confiance_deck(deck_complet, mode)}"
                 + (f"\n-# {ligne_forme_deck(deck_forme)}" if deck_forme else "")
                 + (f"\n-# {note_auto}" if note_auto else "")
@@ -2290,7 +2452,8 @@ def construire_reponse(mode, decks, tag, devine, images=None, titres_images=None
     el_avant = elixir_moyen(ids, stats, profil)
     evo_de = {i: slots[p] for p, i in enumerate(ids)}
     evo_ids = {i for i, v in evo_de.items() if v}          # tes évolutions : retirées seulement si le deck est nettement mieux sans
-    nouveau, changements = ameliorer(ids, evo, stats, p0, profil, exclues)
+    deck_connu = bool(deck_complet and deck_complet.get("type") == "exact" and deck_complet["g"] >= MIN_PARTIES_DECK_CONNU)
+    nouveau, changements = ameliorer(ids, evo, stats, p0, profil, exclues, deck_connu)
     score_apres = note_deck(nouveau, stats, p0, profil)
 
     r = _Redaction(mode, stats, p0, profil, evo_de, images, titres_images)

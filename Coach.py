@@ -22,6 +22,7 @@ import time
 import datetime
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from statistics import NormalDist
 from zoneinfo import ZoneInfo
 
 import DeckBot as d
@@ -29,11 +30,13 @@ import DeckBot as d
 PARIS = ZoneInfo("Europe/Paris")
 MIN_COMBATS = 8                   # en dessous, pas assez de combats récents pour conseiller
 MIN_ARCHETYPE = 5                 # parties contre un même type de deck avant d'en parler
-MIN_CARTE_ADVERSE = 5             # apparitions d'une carte adverse avant d'en parler
+MIN_CARTE_ADVERSE = 8             # apparitions d'une carte adverse avant d'en parler
 MIN_PAR_TRANCHE = 8               # combats minimum par tranche horaire / situation
 MAX_DEMANDES = 3                  # demandes traitées par passage (chaque analyse fait des appels à l'API)
-Z_TENDANCE = 1.2                  # à partir de là (≈ 88 % de certitude) on signale une tendance, sans en faire une priorité
-Z_MIN = 1.64                      # à partir de là (≈ 95 %) l'observation est jugée solide et peut entrer dans le plan d'action
+Z_TENDANCE = 1.64                 # à partir de là (≈ 95 % de certitude) on signale une tendance, sans en faire une priorité
+Z_MIN = 2.05                      # à partir de là (≈ 98 %) l'observation est jugée solide et peut entrer dans le plan d'action
+# Quand on compare plusieurs choses à la fois (cartes adverses, types de decks, créneaux...), l'une d'elles finit toujours par
+# ressortir par hasard : son écart est donc corrigé par z_corrige() avant d'être comparé à ces seuils.
 MIN_HISTORIQUE = 40               # combats en mémoire pour afficher la section « Ton historique »
 
 # Historique permanent
@@ -314,6 +317,18 @@ def z_ecart(g1, w1, g2, w2):
     return (w1 / g1 - w2 / g2) / se if se > 0 else 0.0
 
 
+def z_corrige(z, k):
+    """Écart corrigé quand il a été choisi parmi k comparaisons (correction de Bonferroni) : la probabilité qu'un tel écart
+    sorte par hasard est multipliée par k, puis reconvertie en écart. k = 1 : rien ne change."""
+    if k <= 1:
+        return z
+    p = min(0.5, (1 - _NORMALE.cdf(z)) * k)
+    return _NORMALE.inv_cdf(1 - p)
+
+
+_NORMALE = NormalDist()
+
+
 def tendance(z):
     """« (tendance) » quand l'écart est net mais pas encore solide."""
     return " *(tendance, à confirmer)*" if z < Z_MIN else ""
@@ -396,23 +411,30 @@ def betes_noires(combats):
         e[0] += 1
         e[1] += c["win"]
     mauvais = []
-    for p, (g, w) in plans.items():
-        if g < MIN_ARCHETYPE or n - g < MIN_ARCHETYPE:
-            continue
+    testes = [(p, g, w) for p, (g, w) in plans.items() if g >= MIN_ARCHETYPE and n - g >= MIN_ARCHETYPE]
+    for p, g, w in testes:
         autres = (vict - w) / (n - g)
-        z = z_ecart(n - g, vict - w, g, w)
+        z = z_corrige(z_ecart(n - g, vict - w, g, w), len(testes))
         if w / g <= autres - 0.15 and z >= Z_TENDANCE:
             mauvais.append((p, g, w, z))
     mauvais.sort(key=lambda x: (x[2] / x[1], -x[1]))
+    # Cartes adverses : défaites quand la carte est en face, comparées aux défaites quand elle n'y est pas.
+    # On en teste des dizaines : l'écart est corrigé du nombre de cartes testées (sinon une carte ressort toujours par hasard).
     cartes = {}
     for c in termines:
         for x in c["adv"]:
             e = cartes.setdefault(x["id"], {"nom": x.get("name", "?"), "g": 0, "d": 0})
             e["g"] += 1
             e["d"] += c["loss"]
-    cartes_noires = sorted((e for e in cartes.values()
-                            if e["g"] >= MIN_CARTE_ADVERSE and e["d"] / e["g"] >= 0.70 and e["d"] / e["g"] >= (1 - base) + 0.20),
-                           key=lambda e: (-e["d"] / e["g"], -e["g"]))[:3]
+    defaites = n - vict
+    testees = [e for e in cartes.values() if e["g"] >= MIN_CARTE_ADVERSE and n - e["g"] >= MIN_CARTE_ADVERSE]
+    cartes_noires = []
+    for e in testees:
+        sans_g, sans_d = n - e["g"], defaites - e["d"]
+        z = z_corrige(z_ecart(sans_g, sans_g - sans_d, e["g"], e["g"] - e["d"]), len(testees))
+        if z >= Z_TENDANCE and e["d"] / e["g"] >= 0.60 and e["d"] / e["g"] - sans_d / sans_g >= 0.20:
+            cartes_noires.append(dict(e, z=z))
+    cartes_noires = sorted(cartes_noires, key=lambda e: -e["z"])[:2]
     return plans, [(p, g, w) for p, g, w, _ in mauvais], cartes_noires, {p: z for p, g, w, z in mauvais}, base
 
 
@@ -460,11 +482,12 @@ def lecture_plan_par_deck(decks, plan):
         return "inconnu", None
     meilleur_cas = None
     for cle, g, w in sérieux:
+        k = len(sérieux)
         autres_g = sum(x[1] for x in lignes if x[0] != cle)
         autres_w = sum(x[2] for x in lignes if x[0] != cle)
         if autres_g < MIN_PLAN_PAR_DECK:
             continue
-        z = z_ecart(autres_g, autres_w, g, w)
+        z = z_corrige(z_ecart(autres_g, autres_w, g, w), k)
         if w / g <= autres_w / autres_g - 0.15 and z >= Z_TENDANCE and (meilleur_cas is None or z > meilleur_cas[0]):
             meilleur_cas = (z, cle, g, w, autres_g, autres_w)
     if meilleur_cas:
@@ -477,16 +500,14 @@ def lecture_plan_par_deck(decks, plan):
 def betes_noires_propres_a_un_deck(decks, deja):
     """Problèmes qu'un seul de tes decks rencontre et que la moyenne de tous tes combats cache : (cle_deck, plan, g, w, z)."""
     res = []
-    for cle, e in decks.items():
-        if e["n"] < MIN_DECK_TOTAL:
-            continue
-        for plan, (g, w) in e["plans"].items():
-            if plan in deja or plan == "autre" or g < MIN_PLAN_PAR_DECK or e["n"] - g < MIN_PLAN_PAR_DECK:
-                continue
-            autres_g, autres_w = e["n"] - g, e["v"] - w
-            z = z_ecart(autres_g, autres_w, g, w)
-            if w / g <= autres_w / autres_g - 0.20 and z >= Z_MIN:
-                res.append((cle, plan, g, w, z))
+    testes = [(cle, e, plan, g, w) for cle, e in decks.items() if e["n"] >= MIN_DECK_TOTAL
+              for plan, (g, w) in e["plans"].items()
+              if plan not in deja and plan != "autre" and g >= MIN_PLAN_PAR_DECK and e["n"] - g >= MIN_PLAN_PAR_DECK]
+    for cle, e, plan, g, w in testes:
+        autres_g, autres_w = e["n"] - g, e["v"] - w
+        z = z_corrige(z_ecart(autres_g, autres_w, g, w), len(testes))
+        if w / g <= autres_w / autres_g - 0.20 and z >= Z_MIN:
+            res.append((cle, plan, g, w, z))
     res.sort(key=lambda x: -x[4])
     return res[:2]
 
@@ -595,7 +616,11 @@ def moments(combats):
     meilleur = max(res.items(), key=lambda x: x[1][1] / x[1][0])
     pire = min(res.items(), key=lambda x: x[1][1] / x[1][0])
     ecart = meilleur[1][1] / meilleur[1][0] - pire[1][1] / pire[1][0]
-    z = z_ecart(meilleur[1][0], meilleur[1][1], pire[1][0], pire[1][1])
+    # chaque créneau est comparé à TOUS les autres combats (pas le meilleur au pire, ce qui grossit l'écart),
+    # corrigé du nombre de créneaux testés, dans les deux sens
+    tg, tw = sum(x[0] for x in res.values()), sum(x[1] for x in res.values())
+    z = max(abs(z_ecart(g, w, tg - g, tw - w)) for g, w in (meilleur[1], pire[1]))
+    z = z_corrige(z, 2 * len(res))
     if ecart < 0.20 or z < Z_TENDANCE:
         return "neutre", None
     return "ok", (meilleur, pire, z)
@@ -801,7 +826,7 @@ def vitesse_pire(va):
     for nom, (g, w) in sorted(va.items(), key=lambda x: x[1][1] / x[1][0]):
         autres_g = sum(x[0] for k, x in va.items() if k != nom)
         autres_w = sum(x[1] for k, x in va.items() if k != nom)
-        z = z_ecart(autres_g, autres_w, g, w)
+        z = z_corrige(z_ecart(autres_g, autres_w, g, w), len(va))
         if w / g <= autres_w / autres_g - 0.15 and z >= Z_TENDANCE:
             return nom, g, w, z
         break
@@ -879,8 +904,8 @@ def analyse_historique(tous):
     for e in par_carte.values():
         reste_g, reste_w = n - e["g"], vict - e["w"]
         if e["g"] >= 20 and reste_g >= 20:
-            z = z_ecart(e["g"], e["w"], reste_g, reste_w)
-            notes.append((z, e))
+            notes.append((z_ecart(e["g"], e["w"], reste_g, reste_w), e))
+    notes = [(z_corrige(z, 2 * len(notes)) if z >= 0 else -z_corrige(-z, 2 * len(notes)), e) for z, e in notes]
     if notes:
         haut, bas = max(notes, key=lambda x: x[0]), min(notes, key=lambda x: x[0])
         morceaux = []
@@ -898,6 +923,7 @@ def analyse_historique(tous):
         e[0] += 1
         e[1] += c["win"]
     morceaux = []
+    k_plans = max(1, sum(1 for p, (g, w) in sorted(plans.items(), key=lambda x: -x[1][0])[:4] if g >= 8 and p != "autre"))
     for plan, (g, w) in sorted(plans.items(), key=lambda x: -x[1][0])[:4]:
         if g < 8 or plan == "autre":
             continue
@@ -905,6 +931,7 @@ def analyse_historique(tous):
         marque = ""
         if autres_g >= 8:
             z = z_ecart(g, w, autres_g, autres_w)
+            z = z_corrige(z, 2 * k_plans) if z >= 0 else -z_corrige(-z, 2 * k_plans)
             if z >= Z_MIN and w / g >= autres_w / autres_g + 0.12:
                 marque = "✅ "
             elif z <= -Z_MIN and w / g <= autres_w / autres_g - 0.12:
@@ -925,7 +952,7 @@ def analyse_historique(tous):
     if len(valides) >= 2:
         meilleur = max(valides.items(), key=lambda x: x[1][1] / x[1][0])
         pire = min(valides.items(), key=lambda x: x[1][1] / x[1][0])
-        z = z_ecart(meilleur[1][0], meilleur[1][1], pire[1][0], pire[1][1])
+        z = z_corrige(z_ecart(meilleur[1][0], meilleur[1][1], pire[1][0], pire[1][1]), len(valides) * (len(valides) - 1) // 2)
         if z >= Z_TENDANCE and meilleur[1][1] / meilleur[1][0] - pire[1][1] / pire[1][0] >= 0.12:
             lignes.append(f"💧 Tu gagnes plus avec des {meilleur[0]} (`{pct(meilleur[1][1], meilleur[1][0])}`) "
                           f"qu'avec des {pire[0]} (`{pct(pire[1][1], pire[1][0])}`){tendance(z)}")

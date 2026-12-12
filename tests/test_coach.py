@@ -159,5 +159,58 @@ class Rapport(unittest.TestCase):
         self.assertIn("#ZZZ", texte)
 
 
+
+class Statistiques(unittest.TestCase):
+    """Le coach ne doit pas inventer de faiblesses : un joueur dont les résultats sont dus au hasard n'a (presque) jamais
+    de « carte bête noire », alors qu'une vraie faiblesse nette est trouvée."""
+
+    def combats(self, n, graine, carte_piege=None, p_piege=0.5):
+        r = random.Random(graine)
+        t0 = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+        res = []
+        for k in range(n):
+            adv = [carte(i) for i in r.sample(range(30), 8)]
+            p = p_piege if carte_piege is not None and any(x["id"] == CARTES[carte_piege][0] for x in adv) else 0.5
+            win = r.random() < p
+            res.append({"t": t0 + datetime.timedelta(minutes=50 * k), "mode": "classe", "win": win, "loss": not win,
+                        "c1": 1 if win else 0, "c2": 0 if win else 1, "trophees": None, "fuite": 1.0,
+                        "mes": [carte(i) for i in range(8)], "adv": adv})
+        return res
+
+    def test_z_corrige(self):
+        self.assertEqual(C.z_corrige(2.0, 1), 2.0)
+        self.assertLess(C.z_corrige(2.0, 30), 2.0)
+        self.assertAlmostEqual(C.z_corrige(C._NORMALE.inv_cdf(1 - 0.05 / 10), 10), C._NORMALE.inv_cdf(0.95), places=6)
+
+    def test_pas_de_fausse_carte(self):
+        citees = sum(bool(C.betes_noires(self.combats(150, g))[2]) for g in range(40))
+        self.assertLessEqual(citees, 3)                        # au plus ~5 % des joueurs « au hasard »
+
+    def test_vraie_faiblesse_trouvee(self):
+        trouvees = 0
+        for g in range(20):
+            noires = C.betes_noires(self.combats(200, 100 + g, carte_piege=3, p_piege=0.15))[2]
+            trouvees += any(e["nom"] == CARTES[3][1] for e in noires)
+        self.assertGreaterEqual(trouvees, 16)
+
+    def test_creneaux_au_hasard(self):
+        neutres = sum(C.moments(self.combats(150, g))[0] != "ok" for g in range(40))
+        self.assertGreaterEqual(neutres, 37)
+
+
+class WinrateRetenu(unittest.TestCase):
+    def test_melange_reel_et_estimation(self):
+        stats = {CARTES[i][0]: {"wr": 0.6, "games": 1000, "name": CARTES[i][1]} for i in range(8)}
+        ids = [CARTES[i][0] for i in range(8)]
+        self.assertEqual(d.winrate_retenu(ids, 0.6, None, stats, 0.58, None), (0.6, 0))
+        peu = {"type": "exact", "g": 50, "w": 25}
+        self.assertEqual(d.winrate_retenu(ids, 0.6, peu, stats, 0.58, None)[1], 0)      # trop peu de parties réelles
+        beaucoup = {"type": "exact", "g": 1600, "w": 800}
+        v, g = d.winrate_retenu(ids, 0.6, beaucoup, stats, 0.58, None)
+        self.assertEqual(g, 1600)
+        self.assertAlmostEqual(v, (400 * 0.6 + 1600 * 0.5) / 2000)
+        self.assertEqual(d.winrate_retenu(ids, 0.6, dict(beaucoup, type="proche"), stats, 0.58, None)[1], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
