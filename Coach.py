@@ -322,7 +322,9 @@ def z_corrige(z, k):
     sorte par hasard est multipliée par k, puis reconvertie en écart. k = 1 : rien ne change."""
     if k <= 1:
         return z
-    p = min(0.5, (1 - _NORMALE.cdf(z)) * k)
+    p = min(0.5, 0.5 * math.erfc(z / math.sqrt(2)) * k)
+    if p < 1e-12:                    # écart énorme : la correction ne change rien (et 1 - p vaudrait exactement 1)
+        return z
     return _NORMALE.inv_cdf(1 - p)
 
 
@@ -1398,19 +1400,18 @@ def construire(tag):
     embeds = []
     sections2 = []
     ctx = SimpleNamespace(tag=tag, embeds=embeds, sections2=sections2, b=b, base_tous=base_tous, combats=combats, el=el, fa=fa, mauvais=mauvais, mo=mo, noires=noires, nom=nom, plans=plans, prio=prio, profil=profil, profil_brut=profil_brut, recents=recents, statut_mo=statut_mo, taux_def=taux_def, termines=termines, termines_tous=termines_tous, ti=ti, tous=tous, z_plans=z_plans)
-    _embed_bilan(ctx)
-    _deck_principal_joueur(ctx)
-    _section_niveaux(ctx)
-    _section_defaites(ctx)
-    _section_betes_noires(ctx)
-    _section_vitesse(ctx)
-    _section_elixir(ctx)
-    _section_mental(ctx)
-    _fin_embed_jeu(ctx)
-    _embed_historique(ctx)
-    _embeds_deck(ctx)
-    _embed_cartes(ctx)
-    _embed_plan(ctx)
+    ctx.dp = ctx.mode = ctx.cartes_deck = ctx.stats = None
+    ctx.p0, ctx.niveaux_sous = 0.5, False
+    # Chaque partie est protégée : si l'une plante (donnée inattendue), elle est sautée et notée dans le journal,
+    # le reste du rapport part quand même.
+    for partie in (_embed_bilan, _deck_principal_joueur, _section_niveaux, _section_defaites, _section_betes_noires,
+                   _section_vitesse, _section_elixir, _section_mental, _fin_embed_jeu, _embed_historique, _embeds_deck,
+                   _embed_cartes, _embed_plan):
+        try:
+            partie(ctx)
+        except Exception as e:
+            import traceback
+            print(f"[Coach] partie {partie.__name__} sautée : {e!r}\n{traceback.format_exc()}", file=sys.stderr)
     return None, ctx.embeds
 
 
