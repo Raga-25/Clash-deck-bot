@@ -383,9 +383,14 @@ def collecter(mode, tags, data, paires=None):
         logs = list(ex.map(lire, tags))
     nouveaux = 0
     attendus = None                         # winrate de chaque carte AVANT cette collecte (pour la force attendue des decks)
+    trous = connus = 0
     for tag, combats in logs:
         derniere = data["last"].get(tag, "")
         plus_recent = derniere
+        if derniere and combats:
+            connus += 1
+            if trou_possible(combats, derniere):
+                trous += 1
         for b in combats:
             bt = b.get("battleTime", "")
             if not bt or bt <= derniere:
@@ -424,7 +429,33 @@ def collecter(mode, tags, data, paires=None):
             nouveaux += 1
         if plus_recent:
             data["last"][tag] = plus_recent
+    noter_trous(data, trous, connus)
     return nouveaux
+
+
+TAILLE_JOURNAL = 25      # l'API ne rend que les 25 derniers combats d'un joueur
+JOURS_SUIVI_TROUS = 30
+
+
+def trou_possible(combats, derniere):
+    """Vrai si le joueur a pu jouer plus de 25 combats depuis la collecte précédente : son journal est plein
+    et même son plus ancien combat est plus récent que le dernier déjà enregistré (des combats ont pu être perdus)."""
+    heures = [b.get("battleTime", "") for b in combats if b.get("battleTime")]
+    return len(combats) >= TAILLE_JOURNAL and bool(heures) and min(heures) > derniere
+
+
+def noter_trous(data, trous, connus, jour=None):
+    """Garde par jour [joueurs avec un trou possible, joueurs comparables, collectes] (30 jours) pour juger
+    s'il faut collecter plus souvent."""
+    jour = jour or aujourdhui_utc().isoformat()
+    suivi = data.setdefault("trous", {})
+    e = suivi.setdefault(jour, [0, 0, 0])
+    e[0] += trous
+    e[1] += connus
+    e[2] += 1
+    for j in sorted(suivi)[:-JOURS_SUIVI_TROUS]:
+        del suivi[j]
+    data["_trous_collecte"] = (trous, connus)
 
 
 _FORMES_DU_JOUR = {}     # jour -> mode -> id carte -> "n" / "e" / "h" -> [parties, victoires]
@@ -1206,8 +1237,12 @@ def collecte_tous_modes():
         data = charger_donnees(mode, strict=True)
         n = collecter(mode, tags, data, paires)
         nettoyer(data, mode, aujourdhui_utc())
+        trous, connus = data.pop("_trous_collecte", (0, 0))
         sauver_donnees(mode, data)
         print(f"{mode} : {len(tags)} joueurs lus, {n} nouveaux combats ({len(data['days'])} jours en mémoire)")
+        if connus:
+            print(f"{mode} : {trous} joueur(s) sur {connus} ont pu dépasser 25 combats depuis la collecte précédente "
+                  f"({trous / connus * 100:.1f} %) : des combats ont pu être perdus")
     nettoyer_paires(paires, aujourdhui_utc())
     sauver_paires(paires)
     sauver_decks()
