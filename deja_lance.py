@@ -41,6 +41,7 @@ TACHE = {
     "deckbot.yml": _deckbot,
     "gta6-encyclopedia.yml": lambda c: "collecte" if c == "17 7 * * *" else "publication_seule",
     "bilan_beta.yml": lambda c: ("auto", "live", "final"),
+    "film_guerre.yml": lambda c: "publier",
 }
 
 
