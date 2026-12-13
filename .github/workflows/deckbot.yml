@@ -20,6 +20,7 @@ on:
 
 # Autorise le workflow à enregistrer les fichiers de données dans le dépôt
 permissions:
+  actions: read
   contents: write
 
 # Titre du lancement : le chef d'orchestre (declencheur.py) s'en sert pour savoir quelle tâche a tourné
@@ -38,15 +39,26 @@ jobs:
       - name: Checkout du code
         uses: actions/checkout@v4
 
-      - name: Configuration de Python
+      - name: Déjà fait par un autre lancement ? (cron job, rattrapage, lancement à la main)
+        id: dedoublon
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python3 deja_lance.py deckbot.yml
+
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Configuration de Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Installation des dépendances
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Installation des dépendances
         run: pip install -r requirements.txt
 
-      - name: Choix de la tâche
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Choix de la tâche
         id: tache
         env:
           EVENT: ${{ github.event_name }}
@@ -65,7 +77,8 @@ jobs:
             echo "mode=repondre" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Bot
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Bot
         env:
           CR_API_KEY: ${{ secrets.CR_API_KEY }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
@@ -78,7 +91,7 @@ jobs:
           fi
 
       - name: Sauvegarde des données
-        if: always() && (steps.tache.outputs.mode == 'collect' || steps.tache.outputs.mode == 'synergies' || steps.tache.outputs.mode == 'historique')
+        if: always() && steps.dedoublon.outputs.skip != '1' && (steps.tache.outputs.mode == 'collect' || steps.tache.outputs.mode == 'synergies' || steps.tache.outputs.mode == 'historique')
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

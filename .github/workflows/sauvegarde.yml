@@ -8,7 +8,9 @@ on:
     - cron: '37 3 * * 0'     # dimanche 3h37 UTC
   workflow_dispatch:
 
+run-name: ${{ github.event_name == 'schedule' && format('cron {0}', github.event.schedule) || 'dispatch normal' }}
 permissions:
+  actions: read
   contents: write
 
 concurrency:
@@ -23,7 +25,16 @@ jobs:
       - name: Checkout dépôt
         uses: actions/checkout@v4
 
-      - name: Contrôler et compresser les données
+      - name: Déjà fait par un autre lancement ? (cron job, rattrapage, lancement à la main)
+        id: dedoublon
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python3 deja_lance.py sauvegarde.yml
+
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Contrôler et compresser les données
         id: archive
         env:
           AUTRES_DONNEES: ""
@@ -55,7 +66,8 @@ jobs:
           if [ -s /tmp/illisibles.txt ]; then echo "illisibles=1" >> "$GITHUB_OUTPUT"; fi
           echo "$NB fichiers, $BRUT octets → $(stat -c %s "/tmp/$ARCHIVE") octets compressés"
 
-      - name: Ranger dans la branche « sauvegardes »
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Ranger dans la branche « sauvegardes »
         id: branche
         env:
           ARCHIVE: ${{ steps.archive.outputs.archive }}
@@ -104,7 +116,7 @@ jobs:
           fi
 
       - name: Prévenir en cas de problème dans les données
-        if: steps.branche.outputs.baisse != '' || steps.archive.outputs.illisibles == '1'
+        if: steps.dedoublon.outputs.skip != '1' && (steps.branche.outputs.baisse != '' || steps.archive.outputs.illisibles == '1')
         env:
           WEBHOOK_LOGS: ${{ secrets.DISCORD_WEBHOOK_LOGS }}
           BAISSE: ${{ steps.branche.outputs.baisse }}

@@ -21,6 +21,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import deja_lance
+
 API = "https://api.github.com"
 DEPOTS_DEFAUT = "Raga-25/Clash-bilan,Raga-25/Clash-deck-bot,Raga-25/GTA6-Encyclopedia"
 
@@ -173,14 +175,15 @@ class GitHub:
 
 # ---------- décision ----------
 def a_tourne(lancements, depuis, expr, fichier):
-    """Un lancement compte s'il date d'après `depuis`. Pour deckbot, qui a plusieurs tâches, on regarde aussi son titre (run-name)."""
+    """Un lancement compte s'il date d'après `depuis` et fait la même tâche : son titre (run-name) est
+    « cron <cet horaire> » ou « dispatch <tâche de cet horaire> » (mêmes règles que deja_lance.py).
+    Une republication ou un aperçu lancé à la main ne compte donc pas."""
+    attendu = deja_lance.tache(fichier, expr)
     for t, titre in lancements:
         if t < depuis:
             continue
-        if fichier == "deckbot.yml":
-            mode = mode_deckbot(expr)
-            if not (titre == f"cron {expr}" or titre == f"dispatch {mode}"):
-                continue
+        if not deja_lance.titre_compte(titre, expr, attendu):
+            continue
         return True
     return False
 
@@ -202,7 +205,7 @@ def a_declencher(fichier, horaires, lancements, maintenant):
         t = derniere_occurrence(expr, maintenant, retard_max)
         if t is None or maintenant - t < dt.timedelta(minutes=DELAI_MIN):
             continue
-        if a_tourne(lancements, t - dt.timedelta(minutes=2), expr, fichier):
+        if a_tourne(lancements, deja_lance.debut_fenetre(fichier, t), expr, fichier):
             continue
         cle = json.dumps(entrees(expr), sort_keys=True)
         if cle in deja:

@@ -6,7 +6,9 @@ on:
   workflow_dispatch:
 
 # Écriture : le coach range l'historique des combats des joueurs dans le dépôt (dossier historique/)
+run-name: ${{ github.event_name == 'schedule' && format('cron {0}', github.event.schedule) || 'dispatch normal' }}
 permissions:
+  actions: read
   contents: write
 
 concurrency:
@@ -21,15 +23,26 @@ jobs:
       - name: Checkout du code
         uses: actions/checkout@v4
 
-      - name: Configuration de Python
+      - name: Déjà fait par un autre lancement ? (cron job, rattrapage, lancement à la main)
+        id: dedoublon
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python3 deja_lance.py coach.yml
+
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Configuration de Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Installation des dépendances
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Installation des dépendances
         run: pip install -r requirements.txt
 
-      - name: Coach
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Coach
         env:
           CR_API_KEY: ${{ secrets.CR_API_KEY }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
@@ -37,7 +50,7 @@ jobs:
         run: python Coach.py repondre
 
       - name: Sauvegarde de l'historique des combats
-        if: always()
+        if: always() && steps.dedoublon.outputs.skip != '1'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
