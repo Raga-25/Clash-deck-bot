@@ -1,4 +1,4 @@
-"""Coach personnel : « !coach #TAG » dans un salon dédié.
+"""Coach personnel : bouton « Mon coaching » du salon du coach (menus et popup gérés par le Worker Cloudflare de Clash-bilan).
 
 Lit le profil et les 25 derniers combats du joueur (limite de l'API), les range dans un historique permanent
 (historique/TAG.json : à chaque demande et deux fois par jour on ajoute les nouveaux combats, jusqu'à 300 par joueur),
@@ -9,7 +9,8 @@ classé par impact. Une observation n'est annoncée que si l'échantillon est as
 
 Il réutilise DeckBot.py (même dépôt). Variables d'environnement :
   CR_API_KEY, DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID (= le salon du coach, pas celui de DeckBot)
-Lancement : python Coach.py repondre      (répond aux demandes du salon)
+Lancement : python Coach.py bouton        (une analyse demandée avec le bouton : TAG, APPLICATION_ID, JETON)
+            python Coach.py epingle       (publie / met à jour le message épinglé avec le bouton)
             python Coach.py historique    (met à jour l'historique des joueurs déjà passés)
 """
 import os
@@ -1363,7 +1364,7 @@ def _embed_plan(ctx):
     if conseils:
         embeds.append({"title": "🚀 Ton plan d'action", "color": 5763719,
                        "description": d.assembler([f"{i + 1}. {p}" for i, p in enumerate(conseils)]),
-                       "footer": {"text": "Classé par effet estimé sur tes résultats · relance !coach #TAG dans quelques jours pour voir ta progression"}})
+                       "footer": {"text": "Classé par effet estimé sur tes résultats · relance le coach dans quelques jours pour voir ta progression"}})
 
 
 def construire(tag):
@@ -1418,92 +1419,115 @@ def construire(tag):
 # ========================
 # 🔹 Discord
 # ========================
-def lire_tag(contenu):
-    texte = d.sans_accents(contenu)
-    m = re.fullmatch(r"(?:!coach\s+)?#([0-9a-z]{3,15})", texte.strip())
-    if m:
-        return "#" + m.group(1).upper(), True
-    if texte.startswith("!coach"):
-        return None, True
-    return None, False
+def normaliser_tag(brut):
+    t = str(brut or "").strip().upper().lstrip("#").replace("O", "0")
+    return "#" + t if re.fullmatch(r"[0-9A-Z]{3,15}", t) else None
 
 
-def repondre():
-    manquants = [n for n, val in (("DISCORD_BOT_TOKEN", d.BOT_TOKEN), ("DISCORD_CHANNEL_ID", d.CHANNEL_ID), ("CR_API_KEY", d.API_KEY)) if not val]
-    if manquants:
-        print(f"[ERREUR] Variable(s) manquante(s) : {', '.join(manquants)}", file=sys.stderr)
+def _webhook(methode, url, corps, pieces):
+    """Message de l'interaction Discord (visible par le joueur seul), avec ses images ; sans images si Discord les refuse."""
+    if pieces:
+        corps = dict(corps, attachments=[{"id": k, "filename": n} for k, n in enumerate(pieces)])
+        fichiers = {f"files[{k}]": (n, o, "image/png") for k, (n, o) in enumerate(pieces.items())}
+        r = d.requests.request(methode, url, data={"payload_json": json.dumps(corps)}, files=fichiers, timeout=30)
+        if r.status_code in (200, 201):
+            return True
+        print(f"[Coach] message avec images refusé ({r.status_code}) : {r.text[:300]} -> sans images", file=sys.stderr)
+        corps = dict(corps, embeds=[{k: v for k, v in e.items() if k != "image"} for e in corps.get("embeds", [])], attachments=[])
+    r = d.requests.request(methode, url, json=corps, timeout=30)
+    if r.status_code not in (200, 201):
+        print(f"[ERREUR] Discord {r.status_code} : {r.text[:300]}", file=sys.stderr)
+    return r.status_code in (200, 201)
+
+
+RECOMMENCER = [{"type": 1, "components": [{"type": 2, "style": 2, "label": "Nouvelle analyse", "custom_id": "co:start"}]}]
+
+
+def bouton():
+    """Analyse demandée avec le bouton du salon (Worker Cloudflare) : la réponse remplace le message « Analyse en cours »,
+    la suite éventuelle arrive en messages visibles par le joueur seul."""
+    app_id, jeton = os.environ.get("APPLICATION_ID"), os.environ.get("JETON")
+    tag = normaliser_tag(os.environ.get("TAG"))
+    if not app_id or not jeton:
+        print("[ERREUR] APPLICATION_ID ou JETON manquant.", file=sys.stderr)
         sys.exit(1)
-    code, moi = d.discord("GET", "/users/@me")
-    if code != 200 or not moi:
-        print(f"[ERREUR] Jeton du bot refusé par Discord (code {code}).", file=sys.stderr)
+    base = f"{d.DISCORD_API}/webhooks/{app_id}/{jeton}"
+    if not tag:
+        _webhook("PATCH", f"{base}/messages/@original", {"content": "⚠️ Tag invalide.", "embeds": [], "components": RECOMMENCER}, None)
+        return
+    try:
+        texte, embeds = construire(tag)
+    except Exception:
+        _webhook("PATCH", f"{base}/messages/@original", {"content": "❌ L'analyse a échoué. Réessaie dans quelques minutes.",
+                                                        "embeds": [], "components": RECOMMENCER}, None)
+        raise
+    if not embeds:
+        _webhook("PATCH", f"{base}/messages/@original", {"content": texte, "embeds": [], "components": RECOMMENCER}, None)
+        print(f"Pas d'analyse pour {tag} : {texte}")
+        return
+    groupes = regrouper(embeds)
+    ok = _webhook("PATCH", f"{base}/messages/@original", {"content": "", "embeds": groupes[0], "allowed_mentions": {"parse": []},
+                                                         "components": RECOMMENCER if len(groupes) == 1 else []},
+                  pieces_du_groupe(groupes[0]))
+    for k, groupe in enumerate(groupes[1:], start=2):
+        time.sleep(1)
+        ok = _webhook("POST", f"{base}?wait=true", {"embeds": groupe, "flags": 64, "allowed_mentions": {"parse": []},
+                                                    "components": RECOMMENCER if k == len(groupes) else []},
+                      pieces_du_groupe(groupe)) and ok
+    if not ok:
         sys.exit(1)
-    code, messages = d.discord("GET", f"/channels/{d.CHANNEL_ID}/messages?limit=50")
-    if code != 200 or messages is None:
-        print(f"[ERREUR] Impossible de lire le salon (code {code}).", file=sys.stderr)
+    print(f"[SUCCESS] Analyse de {tag} envoyée ({len(groupes)} message(s)).")
+
+
+FICHIER_ETAT = os.path.join(d.DOSSIER, "coach_etat.json")
+
+
+def message_epingle():
+    return {"embeds": [{"title": "🧠 Coach personnel", "color": 0x5865F2,
+                        "description": "Choisis ton nom (ou celui d'un autre joueur) : le coach analyse tes derniers combats et te "
+                                       "donne ton bilan, tes bêtes noires, ta gestion de l'élixir, tes meilleurs moments pour jouer, "
+                                       "les cartes à monter et un plan d'action.\n\nLa réponse est visible par toi seul."}],
+            "components": [{"type": 1, "components": [{"type": 2, "style": 1, "label": "Mon coaching", "emoji": {"name": "🧠"},
+                                                       "custom_id": "co:start"}]}]}
+
+
+def epingle():
+    """Publie (ou met à jour) le message épinglé avec le bouton du coach dans le salon du coach."""
+    salon = "".join(ch for ch in str(d.CHANNEL_ID or "") if ch.isdigit())
+    if not salon or not d.BOT_TOKEN:
+        print("[ERREUR] DISCORD_CHANNEL_ID (salon du coach) ou DISCORD_BOT_TOKEN manquant.", file=sys.stderr)
         sys.exit(1)
-    maintenant = d.maintenant_utc()
-    traites = 0
-    for m in sorted(messages, key=lambda x: int(x["id"])):
-        auteur = m.get("author") or {}
-        if auteur.get("bot") or auteur.get("id") == moi.get("id"):
-            continue
-        if any(r.get("me") for r in m.get("reactions") or []):
-            continue
-        tag, demande = lire_tag((m.get("content") or "").strip())
-        if not demande:
-            continue
-        try:
-            age = (maintenant - datetime.datetime.fromisoformat(m["timestamp"])).total_seconds() / 3600
-        except (KeyError, ValueError):
-            age = 0
-        if age > d.AGE_MAX_DEMANDE_H:
-            continue
-        if traites >= MAX_DEMANDES:
-            break
-        traites += 1
-        code, _ = d.discord("PUT", f"/channels/{d.CHANNEL_ID}/messages/{m['id']}/reactions/{d.COCHE}/@me")
-        if code not in (200, 204):
-            print(f"[ERREUR] Impossible d'ajouter une réaction (code {code}).", file=sys.stderr)
-            continue
-        corps = {"message_reference": {"message_id": m["id"], "fail_if_not_exists": False},
-                 "allowed_mentions": {"parse": [], "replied_user": False}}
-        suite = []
-        if not tag:
-            corps["content"] = "Écris `!coach #TAG` (ton tag est dans ton profil, sous ton nom) ou simplement `#TAG`."
-        else:
-            try:
-                texte, embeds = construire(tag)
-            except Exception as e:
-                print(f"[ERREUR] Analyse impossible : {e}", file=sys.stderr)
-                texte, embeds = "Désolé, l'analyse a échoué. Réessaie dans quelques minutes.", []
-            if embeds:
-                # Discord : 10 embeds et 6000 caractères au total par message -> on regroupe au lieu d'un message par embed
-                groupes = regrouper(embeds)
-                corps["embeds"] = groupes[0]
-                suite = groupes[1:]
-            else:
-                corps["content"] = texte
-        code, _ = d.envoyer_reponse(corps, pieces_du_groupe(corps.get("embeds", [])))
-        if code not in (200, 201):
-            print(f"[ERREUR] Réponse non envoyée (code {code}).", file=sys.stderr)
-            d.discord("DELETE", f"/channels/{d.CHANNEL_ID}/messages/{m['id']}/reactions/{d.COCHE}/@me")
-            continue
-        for groupe in suite:
-            time.sleep(1)
-            c2, _ = d.envoyer_reponse({"embeds": groupe, "allowed_mentions": {"parse": []}}, pieces_du_groupe(groupe))
-            if c2 not in (200, 201):
-                print(f"[ERREUR] Suite de la réponse non envoyée (code {c2}).", file=sys.stderr)
-        print(f"Demande {m['id']} traitée.")
-    if not traites:
-        print("Aucune nouvelle demande.")
+    try:
+        with open(FICHIER_ETAT, "r", encoding="utf-8") as f:
+            etat = json.load(f)
+    except (OSError, ValueError):
+        etat = {}
+    if etat.get("message_id"):
+        code, _ = d.discord("PATCH", f"/channels/{salon}/messages/{etat['message_id']}", json=message_epingle())
+        if code == 200:
+            print("Message du coach à jour.")
+            return
+    code, m = d.discord("POST", f"/channels/{salon}/messages", json=message_epingle())
+    if code not in (200, 201) or not m:
+        print(f"[ERREUR] Publication impossible dans le salon du coach (code {code}) : {str(m)[:200]}", file=sys.stderr)
+        sys.exit(1)
+    etat["message_id"] = m["id"]
+    with open(FICHIER_ETAT, "w", encoding="utf-8") as f:
+        json.dump(etat, f)
+    code, _ = d.discord("PUT", f"/channels/{salon}/pins/{m['id']}")
+    if code not in (200, 204):
+        print(f"[ATTENTION] Message publié mais pas épinglé (code {code}) : épingle-le à la main.")
+    print("Message du coach publié.")
 
 
 if __name__ == "__main__":
     commande = sys.argv[1] if len(sys.argv) > 1 else ""
-    if commande == "repondre":
-        repondre()
+    if commande == "bouton":
+        bouton()
+    elif commande == "epingle":
+        epingle()
     elif commande == "historique":
         rafraichir_historique()
     else:
-        print("[ERREUR] Utilise : python Coach.py repondre | historique", file=sys.stderr)
+        print("[ERREUR] Utilise : python Coach.py bouton | epingle | historique", file=sys.stderr)
         sys.exit(1)

@@ -1,25 +1,53 @@
 name: Coach personnel
 
+# bouton  : lancé par le Worker Cloudflare quand un joueur clique « Analyser » dans le salon du coach
+#           (la réponse remplace son message, visible par lui seul).
+# epingle : chaque lundi, vérifie le message épinglé avec le bouton « Mon coaching » (republié s'il a disparu).
+#           À lancer aussi une fois à la main après l'installation.
 on:
   schedule:
-    - cron: '*/10 * * * *'   # toutes les 10 minutes : lit le salon du coach et répond (GitHub peut retarder)
+    - cron: '45 6 * * 1'
   workflow_dispatch:
+    inputs:
+      action:
+        description: "epingle = message épinglé avec le bouton · bouton = réservé au Worker Cloudflare"
+        type: choice
+        options: [epingle, bouton]
+        default: epingle
+      tag:
+        description: "(bouton) tag du joueur"
+        required: false
+        default: ""
+      application_id:
+        description: "(bouton) application Discord"
+        required: false
+        default: ""
+      jeton:
+        description: "(bouton) jeton de l'interaction Discord"
+        required: false
+        default: ""
 
 # Écriture : le coach range l'historique des combats des joueurs dans le dépôt (dossier historique/)
-run-name: ${{ github.event_name == 'schedule' && format('cron {0}', github.event.schedule) || 'dispatch normal' }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('dispatch {0}', inputs.action) || format('cron {0}', github.event.schedule) }}
 permissions:
   actions: read
   contents: write
 
-concurrency:
-  group: coach
-  cancel-in-progress: false
-
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    # plusieurs analyses peuvent tourner en même temps (une par joueur) ; l'enregistrement de l'historique fusionne les conflits
+    concurrency:
+      group: coach-${{ inputs.action == 'bouton' && github.run_id || 'epingle' }}
+      cancel-in-progress: false
     steps:
+      - name: Masquer le jeton Discord dans les journaux
+        if: inputs.jeton != ''
+        env:
+          JETON: ${{ inputs.jeton }}
+        run: echo "::add-mask::$JETON"
+
       - name: Checkout du code
         uses: actions/checkout@v4
 
@@ -36,10 +64,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
 
       - if: steps.dedoublon.outputs.skip != '1'
         name: Installation des dépendances
-        run: pip install -r requirements.txt
+        run: pip install -q -r requirements.txt
 
       - if: steps.dedoublon.outputs.skip != '1'
         name: Coach
@@ -47,7 +76,10 @@ jobs:
           CR_API_KEY: ${{ secrets.CR_API_KEY }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_COACH }}
-        run: python Coach.py repondre
+          TAG: ${{ inputs.tag }}
+          APPLICATION_ID: ${{ inputs.application_id }}
+          JETON: ${{ inputs.jeton }}
+        run: python Coach.py ${{ inputs.action || 'epingle' }}
 
       - name: Sauvegarde de l'historique des combats
         if: always() && steps.dedoublon.outputs.skip != '1'
@@ -55,6 +87,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ -d historique ]; then git add historique; fi
+          if [ -f coach_etat.json ]; then git add coach_etat.json; fi
           if ! git diff --cached --quiet; then
             git commit -m "Historique des combats (coach)"
             ok=0
@@ -68,4 +101,17 @@ jobs:
               echo "::error::Sauvegarde impossible après 5 essais : les données de ce passage ne sont pas enregistrées."
               exit 1
             fi
+          fi
+
+      - name: Alerte en cas d'erreur
+        if: failure()
+        env:
+          WEBHOOK_LOGS: ${{ secrets.DISCORD_WEBHOOK_LOGS }}
+          WORKFLOW: ${{ github.workflow }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -n "$WEBHOOK_LOGS" ]; then
+            jq -n --arg t "❌ **$WORKFLOW** a échoué
+          $RUN_URL" '{username: "Alerte bots", content: $t}' \
+              | curl -sS -X POST -H "Content-Type: application/json" -d @- "$WEBHOOK_LOGS" || true
           fi

@@ -3,7 +3,7 @@
 Bots Discord pour Clash Royale qui tournent entièrement sur **GitHub Actions**, sans serveur ni ordinateur :
 
 - **DeckBot** : un joueur colle son deck dans un salon, le bot répond avec une note, les points faibles et jusqu'à 2 cartes à changer.
-- **Coach** : un joueur écrit `!coach #TAG`, le bot analyse ses derniers combats et lui donne un plan d'action.
+- **Coach** : bouton « Mon coaching » épinglé dans le salon du coach ; le joueur choisit son nom (ou tape un tag avec « Autre joueur »), le bot analyse ses derniers combats et lui donne un plan d'action, visible par lui seul.
 - **Constructeur de deck** (salon `🧱-deck-builder`) : un joueur choisit son nom, le mode et ses cartes à inclure / exclure dans des menus ; le bot lui propose 3 decks adaptés à ses niveaux (réponse visible par lui seul). Menus gérés par le Worker Cloudflare du dépôt `Clash-bilan`, calcul dans `Builder.py` (workflow `deck_builder.yml`).
 - **Chef d'orchestre** : relance les tâches programmées que GitHub a oubliées, dans ce dépôt et dans les dépôts `Clash-bilan` et `GTA6-Encyclopedia`.
 
@@ -63,12 +63,9 @@ La réponse contient :
 
 ### Coach (salon dédié)
 
-```
-!coach #TAG
-#TAG                 ← le tag seul suffit aussi
-```
-
-Le bot ne répond qu'à ces deux formes, pas à un message quelconque qui contiendrait un tag. Il traite au plus 3 demandes par passage (toutes les 10 minutes) et répond avec plusieurs embeds :
+Bouton **« Mon coaching »** du message épinglé → menu des membres des clans 2 et 3 (le dernier nom choisi est retenu)
+ou **« Autre joueur »** (popup pour taper un tag) → **« Analyser »**. Le Worker Cloudflare (dépôt `Clash-bilan`) lance
+`coach.yml` ; la réponse arrive en 45 secondes environ, visible par le joueur seul, en plusieurs embeds :
 
 - 🧠 **Coach de [joueur]** : bilan, bêtes noires (types de decks adverses qui te battent) ;
 - 🔬 **Comment tu joues** : gestion de l'élixir, moments de la journée, effet des défaites (tilt), fatigue ;

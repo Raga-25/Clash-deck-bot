@@ -103,11 +103,10 @@ class PlanEtMessages(unittest.TestCase):
             self.assertLessEqual(sum(len(e["title"]) + len(e["description"]) for e in g), 5800)
         self.assertEqual(len(C.regrouper([{"title": "", "description": ""}] * 25)), 3)
 
-    def test_lire_tag(self):
-        self.assertEqual(C.lire_tag("!coach #abc123"), ("#ABC123", True))
-        self.assertEqual(C.lire_tag("#UV88RR0YR"), ("#UV88RR0YR", True))
-        self.assertEqual(C.lire_tag("!coach"), (None, True))
-        self.assertEqual(C.lire_tag("salut"), (None, False))
+    def test_normaliser_tag(self):
+        self.assertEqual(C.normaliser_tag(" #abc123 "), "#ABC123")
+        self.assertEqual(C.normaliser_tag("uv88rr0yr"), "#UV88RR0YR")
+        self.assertIsNone(C.normaliser_tag("#ab cd"))
 
     def test_z_ecart(self):
         self.assertGreater(C.z_ecart(50, 40, 50, 20), C.Z_MIN)
@@ -214,3 +213,27 @@ class WinrateRetenu(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Bouton(unittest.TestCase):
+    def test_reponse_en_plusieurs_messages_prives(self):
+        import os as _os
+        appels = []
+
+        class R:
+            status_code = 200
+            text = ""
+        ancien_req, ancien_c = C.d.requests.request, C.construire
+        C.d.requests.request = lambda m, url, **kw: appels.append((m, url, kw)) or R()
+        C.construire = lambda tag: (None, [{"title": f"Partie {k}", "description": "x" * 1500} for k in range(8)])
+        _os.environ.update(APPLICATION_ID="1", JETON="tok", TAG="#abc123")
+        try:
+            C.bouton()
+        finally:
+            C.d.requests.request, C.construire = ancien_req, ancien_c
+        self.assertEqual(appels[0][0], "PATCH")
+        self.assertTrue(appels[0][1].endswith("/webhooks/1/tok/messages/@original"))
+        suites = [a for a in appels if a[0] == "POST"]
+        self.assertTrue(suites)
+        self.assertTrue(all(a[2]["json"]["flags"] == 64 for a in suites))      # suite visible par le joueur seul
+        self.assertEqual(suites[-1][2]["json"]["components"][0]["components"][0]["custom_id"], "co:start")
