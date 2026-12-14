@@ -178,6 +178,13 @@ def bande(cartes, avec_niveau=False, avec_moyenne=False):
         voulues.append((url, utilisee))
     with ThreadPoolExecutor(max_workers=8) as ex:
         images = list(ex.map(lambda v: _ouvrir(v[0]), voulues))
+    # image d'évolution ou de héros indisponible : on prend l'image normale de la carte (la forme est alors écrite à côté)
+    for k, (im, (url, utilisee)) in enumerate(zip(images, voulues)):
+        if im is None and utilisee != "n":
+            normale = _CATALOGUE[cartes[k]["id"]]["icon"]
+            print(f"[Image] image {'héros' if utilisee == 'h' else 'évolution'} de la carte {cartes[k]['id']} indisponible : image normale.", file=sys.stderr)
+            images[k] = _ouvrir(normale)
+            voulues[k] = (normale, "n")
     if any(im is None for im in images):
         print("[Image] téléchargement d'une carte impossible : pas d'image.", file=sys.stderr)
         return None
