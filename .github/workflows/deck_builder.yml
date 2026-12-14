@@ -1,0 +1,127 @@
+name: Constructeur de deck
+
+# build : lancé par le Worker Cloudflare quand un joueur clique « Construire » dans le salon 🧱-deck-builder
+#         (le résultat remplace son message, visible par lui seul).
+# catalogue : chaque lundi, met à jour la liste des cartes des menus (deckbuilder_cartes.json) et vérifie le message épinglé.
+#             À lancer aussi une fois à la main après l'installation.
+on:
+  schedule:
+    - cron: '35 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "catalogue = cartes des menus + message épinglé · build = réservé au Worker Cloudflare"
+        type: choice
+        options: [catalogue, build]
+        default: catalogue
+      tag:
+        description: "(build) tag du joueur"
+        required: false
+        default: ""
+      mode:
+        description: "(build) classe, voie ou gdc"
+        required: false
+        default: "classe"
+      inclure:
+        description: "(build) identifiants des cartes à inclure"
+        required: false
+        default: ""
+      exclure:
+        description: "(build) identifiants des cartes à exclure"
+        required: false
+        default: ""
+      application_id:
+        description: "(build) application Discord"
+        required: false
+        default: ""
+      jeton:
+        description: "(build) jeton de l'interaction Discord"
+        required: false
+        default: ""
+
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('dispatch {0}', inputs.action) || format('cron {0}', github.event.schedule) }}
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: deck-builder-${{ inputs.action == 'build' && github.run_id || 'catalogue' }}
+      cancel-in-progress: false
+    steps:
+      - name: Masquer le jeton Discord dans les journaux
+        if: inputs.jeton != ''
+        env:
+          JETON: ${{ inputs.jeton }}
+        run: echo "::add-mask::$JETON"
+
+      - name: Checkout du code
+        uses: actions/checkout@v4
+
+      - name: Déjà fait par un autre lancement ? (cron job, rattrapage, lancement à la main)
+        id: dedoublon
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python3 deja_lance.py deck_builder.yml
+
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Configuration de Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Installation des dépendances
+        run: pip install -q -r requirements.txt
+
+      - if: steps.dedoublon.outputs.skip != '1'
+        name: Lancer
+        env:
+          ACTION: ${{ inputs.action || 'catalogue' }}
+          CR_API_KEY: ${{ secrets.CR_API_KEY }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_SALON_DECK_BUILDER: ${{ secrets.DISCORD_SALON_DECK_BUILDER }}
+          TAG: ${{ inputs.tag }}
+          MODE: ${{ inputs.mode }}
+          INCLURE: ${{ inputs.inclure }}
+          EXCLURE: ${{ inputs.exclure }}
+          APPLICATION_ID: ${{ inputs.application_id }}
+          JETON: ${{ inputs.jeton }}
+        run: python3 Builder.py
+
+      - name: Enregistrer la liste des cartes et le message épinglé
+        if: steps.dedoublon.outputs.skip != '1' && (inputs.action || 'catalogue') == 'catalogue'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in deckbuilder_cartes.json deckbuilder_etat.json; do if [ -f "$f" ]; then git add "$f"; fi; done
+          if ! git diff --cached --quiet; then
+            git commit -m "Constructeur de deck : catalogue des cartes"
+            for essai in 1 2 3 4 5; do
+              if git pull --rebase origin "$GITHUB_REF_NAME" && git push; then exit 0; fi
+              git rebase --abort 2>/dev/null || true
+              sleep $((essai * 5))
+            done
+            echo "::error::Enregistrement impossible après 5 essais."
+            exit 1
+          fi
+
+      - name: Alerte en cas d'erreur
+        if: failure()
+        env:
+          WEBHOOK_LOGS: ${{ secrets.DISCORD_WEBHOOK_LOGS }}
+          WORKFLOW: ${{ github.workflow }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -n "$WEBHOOK_LOGS" ]; then
+            jq -n --arg t "❌ **$WORKFLOW** a échoué
+          $RUN_URL" '{username: "Alerte bots", content: $t}' \
+              | curl -sS -X POST -H "Content-Type: application/json" -d @- "$WEBHOOK_LOGS" || true
+          fi

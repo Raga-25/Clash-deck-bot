@@ -4,6 +4,7 @@ Bots Discord pour Clash Royale qui tournent entièrement sur **GitHub Actions**,
 
 - **DeckBot** : un joueur colle son deck dans un salon, le bot répond avec une note, les points faibles et jusqu'à 2 cartes à changer.
 - **Coach** : un joueur écrit `!coach #TAG`, le bot analyse ses derniers combats et lui donne un plan d'action.
+- **Constructeur de deck** (salon `🧱-deck-builder`) : un joueur choisit son nom, le mode et ses cartes à inclure / exclure dans des menus ; le bot lui propose 3 decks adaptés à ses niveaux (réponse visible par lui seul). Menus gérés par le Worker Cloudflare du dépôt `Clash-bilan`, calcul dans `Builder.py` (workflow `deck_builder.yml`).
 - **Chef d'orchestre** : relance les tâches programmées que GitHub a oubliées, dans ce dépôt et dans les dépôts `Clash-bilan` et `GTA6-Encyclopedia`.
 
 Les données viennent de l'API officielle Clash Royale, appelée via le proxy RoyaleAPI (`proxy.royaleapi.dev`).
