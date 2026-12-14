@@ -1,0 +1,675 @@
+{
+ "maj": "2026-12-14T07:54:56.937241+00:00",
+ "categories": [
+  {
+   "nom": "Conditions de victoire",
+   "cartes": [
+    [
+     27000008,
+     "Arbalète",
+     6
+    ],
+    [
+     26000006,
+     "Ballon",
+     5
+    ],
+    [
+     26000036,
+     "Bélier de combat",
+     4
+    ],
+    [
+     26000051,
+     "Chevaucheur de bélier",
+     5
+    ],
+    [
+     26000021,
+     "Chevaucheur de cochon",
+     4
+    ],
+    [
+     28000010,
+     "Cimetière",
+     5
+    ],
+    [
+     26000059,
+     "Cochons royaux",
+     5
+    ],
+    [
+     27000013,
+     "Foreuse à gobelins",
+     4
+    ],
+    [
+     26000003,
+     "Géant",
+     5
+    ],
+    [
+     26000101,
+     "Géant des runes",
+     4
+    ],
+    [
+     26000085,
+     "Géant électrique",
+     7
+    ],
+    [
+     26000060,
+     "Géant gobelin",
+     6
+    ],
+    [
+     26000024,
+     "Géant royal",
+     6
+    ],
+    [
+     26000009,
+     "Golem",
+     8
+    ],
+    [
+     26000067,
+     "Golem d'élixir",
+     3
+    ],
+    [
+     26000032,
+     "Mineur",
+     3
+    ],
+    [
+     26000029,
+     "Molosse de lave",
+     7
+    ],
+    [
+     27000002,
+     "Mortier",
+     4
+    ],
+    [
+     28000004,
+     "Tonneau à gobelins",
+     3
+    ],
+    [
+     26000056,
+     "Tonneau de squelettes",
+     3
+    ],
+    [
+     26000028,
+     "Trois Mousquetaires",
+     9
+    ],
+    [
+     26000033,
+     "Zappy",
+     6
+    ]
+   ]
+  },
+  {
+   "nom": "Petits sorts",
+   "cartes": [
+    [
+     28000017,
+     "Boule de neige géante",
+     2
+    ],
+    [
+     28000001,
+     "Flèches",
+     3
+    ],
+    [
+     28000011,
+     "La Bûche",
+     2
+    ],
+    [
+     28000018,
+     "Livraison royale",
+     3
+    ],
+    [
+     28000024,
+     "Malédiction gobelin",
+     2
+    ],
+    [
+     28000015,
+     "Tonneau de barbares",
+     2
+    ],
+    [
+     28000008,
+     "Zap",
+     2
+    ]
+   ]
+  },
+  {
+   "nom": "Gros sorts et sorts spéciaux",
+   "cartes": [
+    [
+     28000000,
+     "Boule de feu",
+     4
+    ],
+    [
+     28000013,
+     "Clone",
+     3
+    ],
+    [
+     28000007,
+     "Foudre",
+     6
+    ],
+    [
+     28000005,
+     "Gel",
+     4
+    ],
+    [
+     28000026,
+     "Lianes",
+     3
+    ],
+    [
+     28000006,
+     "Miroir",
+     null
+    ],
+    [
+     28000023,
+     "Néant",
+     5
+    ],
+    [
+     28000009,
+     "Poison",
+     4
+    ],
+    [
+     28000002,
+     "Rage",
+     2
+    ],
+    [
+     28000003,
+     "Roquette",
+     6
+    ],
+    [
+     28000014,
+     "Séisme",
+     3
+    ],
+    [
+     28000012,
+     "Tornade",
+     3
+    ]
+   ]
+  },
+  {
+   "nom": "Bâtiments",
+   "cartes": [
+    [
+     27000012,
+     "Cage à gobelin",
+     4
+    ],
+    [
+     27000000,
+     "Canon",
+     3
+    ],
+    [
+     27000010,
+     "Fournaise",
+     4
+    ],
+    [
+     27000005,
+     "Hutte de barbares",
+     6
+    ],
+    [
+     27000001,
+     "Hutte de gobelins",
+     4
+    ],
+    [
+     27000009,
+     "Pierre tombale",
+     3
+    ],
+    [
+     27000007,
+     "Pompe à élixir",
+     6
+    ],
+    [
+     27000006,
+     "Tesla",
+     4
+    ],
+    [
+     27000004,
+     "Tour à bombes",
+     4
+    ],
+    [
+     27000003,
+     "Tour infernale",
+     5
+    ]
+   ]
+  },
+  {
+   "nom": "Champions",
+   "cartes": [
+    [
+     26000103,
+     "Boss bandit",
+     6
+    ],
+    [
+     26000074,
+     "Chevalier doré",
+     4
+    ],
+    [
+     26000099,
+     "Goblinstein",
+     5
+    ],
+    [
+     28000025,
+     "Impératrice des esprits",
+     6
+    ],
+    [
+     26000096,
+     "Machine gobelin",
+     5
+    ],
+    [
+     26000065,
+     "Mineur puissant",
+     4
+    ],
+    [
+     26000077,
+     "Moine",
+     5
+    ],
+    [
+     26000093,
+     "Petit prince",
+     3
+    ],
+    [
+     26000072,
+     "Reine des archères",
+     5
+    ],
+    [
+     26000069,
+     "Roi squelette",
+     4
+    ]
+   ]
+  },
+  {
+   "nom": "Troupes à distance",
+   "cartes": [
+    [
+     26000062,
+     "Archer magique",
+     4
+    ],
+    [
+     26000001,
+     "Archères",
+     3
+    ],
+    [
+     26000064,
+     "Artificière",
+     3
+    ],
+    [
+     26000034,
+     "Bouliste",
+     5
+    ],
+    [
+     26000045,
+     "Bourreau",
+     5
+    ],
+    [
+     26000054,
+     "Chariot canon",
+     5
+    ],
+    [
+     26000044,
+     "Chasseur",
+     4
+    ],
+    [
+     26000042,
+     "Électro-sorcier",
+     4
+    ],
+    [
+     26000053,
+     "Garnements",
+     5
+    ],
+    [
+     26000040,
+     "Gobelin à sarbacane",
+     3
+    ],
+    [
+     26000014,
+     "Mousquetaire",
+     4
+    ],
+    [
+     26000061,
+     "Pêcheur",
+     3
+    ],
+    [
+     26000026,
+     "Princesse",
+     3
+    ],
+    [
+     26000017,
+     "Sorcier",
+     5
+    ],
+    [
+     26000023,
+     "Sorcier de glace",
+     3
+    ],
+    [
+     26000007,
+     "Sorcière",
+     5
+    ],
+    [
+     26000048,
+     "Sorcière de la nuit",
+     4
+    ],
+    [
+     26000083,
+     "Sorcière mère",
+     4
+    ],
+    [
+     26000052,
+     "Zappies",
+     4
+    ]
+   ]
+  },
+  {
+   "nom": "Troupes volantes",
+   "cartes": [
+    [
+     26000015,
+     "Bébé dragon",
+     4
+    ],
+    [
+     26000049,
+     "Chauves-souris",
+     2
+    ],
+    [
+     26000063,
+     "Dragon électrique",
+     5
+    ],
+    [
+     26000037,
+     "Dragon infernal",
+     4
+    ],
+    [
+     26000080,
+     "Dragons squelettes",
+     4
+    ],
+    [
+     26000005,
+     "Gargouilles",
+     3
+    ],
+    [
+     26000022,
+     "Horde de gargouilles",
+     5
+    ],
+    [
+     26000057,
+     "Machine volante",
+     4
+    ],
+    [
+     26000039,
+     "Méga gargouille",
+     3
+    ],
+    [
+     26000087,
+     "Phénix",
+     4
+    ]
+   ]
+  },
+  {
+   "nom": "Corps à corps",
+   "cartes": [
+    [
+     26000046,
+     "Bandit",
+     3
+    ],
+    [
+     26000043,
+     "Barbares d'élite",
+     6
+    ],
+    [
+     26000102,
+     "Berserker",
+     2
+    ],
+    [
+     26000035,
+     "Bûcheron",
+     4
+    ],
+    [
+     26000000,
+     "Chevalier",
+     3
+    ],
+    [
+     26000050,
+     "Fantôme royal",
+     3
+    ],
+    [
+     26000025,
+     "Gardes",
+     3
+    ],
+    [
+     26000038,
+     "Golem de glace",
+     2
+    ],
+    [
+     26000068,
+     "Guérisseuse de combat",
+     4
+    ],
+    [
+     26000018,
+     "Mini P.E.K.K.A",
+     4
+    ],
+    [
+     26000016,
+     "Prince",
+     5
+    ],
+    [
+     26000027,
+     "Prince des ténèbres",
+     4
+    ],
+    [
+     26000020,
+     "Squelette géant",
+     6
+    ],
+    [
+     26000011,
+     "Valkyrie",
+     4
+    ]
+   ]
+  },
+  {
+   "nom": "Nuées et petites troupes",
+   "cartes": [
+    [
+     26000012,
+     "Armée de squelettes",
+     3
+    ],
+    [
+     26000041,
+     "Bande de gobelins",
+     3
+    ],
+    [
+     26000008,
+     "Barbares",
+     5
+    ],
+    [
+     26000013,
+     "Bombardier",
+     2
+    ],
+    [
+     26000031,
+     "Esprit de feu",
+     1
+    ],
+    [
+     26000030,
+     "Esprit de glace",
+     1
+    ],
+    [
+     26000084,
+     "Esprit électrique",
+     1
+    ],
+    [
+     28000016,
+     "Esprit guérisseur",
+     1
+    ],
+    [
+     26000002,
+     "Gobelins",
+     2
+    ],
+    [
+     26000019,
+     "Gobelins à lances",
+     2
+    ],
+    [
+     26000047,
+     "Recrues royales",
+     7
+    ],
+    [
+     26000058,
+     "Sapeurs",
+     2
+    ],
+    [
+     26000010,
+     "Squelettes",
+     1
+    ]
+   ]
+  },
+  {
+   "nom": "Autres troupes",
+   "cartes": [
+    [
+     26000108,
+     "Barbarian King",
+     7
+    ],
+    [
+     26000097,
+     "Buisson suspect",
+     2
+    ],
+    [
+     26000095,
+     "Démolisseur gobelin",
+     4
+    ],
+    [
+     26000055,
+     "Méga chevalier",
+     7
+    ],
+    [
+     26000107,
+     "Minion Giant",
+     4
+    ],
+    [
+     26000004,
+     "P.E.K.K.A",
+     7
+    ],
+    [
+     26000106,
+     "Ronin",
+     5
+    ]
+   ]
+  }
+ ]
+}
