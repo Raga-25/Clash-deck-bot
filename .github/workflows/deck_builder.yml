@@ -97,7 +97,7 @@ jobs:
         run: python3 Builder.py
 
       - name: Enregistrer la liste des cartes et le message épinglé
-        if: steps.dedoublon.outputs.skip != '1' && (inputs.action || 'catalogue') == 'catalogue'
+        if: always() && steps.dedoublon.outputs.skip != '1' && (inputs.action || 'catalogue') == 'catalogue'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

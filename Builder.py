@@ -83,6 +83,20 @@ def ecrire_json(chemin, d):
     os.replace(chemin + ".tmp", chemin)
 
 
+def identifiant_salon(valeur):
+    """Identifiant du salon : accepte l'identifiant lui-même, ou l'adresse d'un webhook du salon (on lui demande son salon)."""
+    v = str(valeur or "").strip()
+    if "/webhooks/" in v:
+        try:
+            r = requests.get(v.split("?")[0], timeout=15)
+            if r.status_code == 200 and r.json().get("channel_id"):
+                return str(r.json()["channel_id"])
+        except (requests.RequestException, ValueError) as e:
+            print(f"[ATTENTION] Webhook illisible : {e}", file=sys.stderr)
+        return ""
+    return "".join(ch for ch in v if ch.isdigit())          # espaces, retour à la ligne… retirés
+
+
 def message_epingle():
     return {
         "embeds": [{"title": "🧱 Constructeur de deck", "color": 0xF0B232,
@@ -104,7 +118,7 @@ def catalogue():
     cats = categoriser(cartes)
     ecrire_json(FICHIER_CARTES, {"maj": D.maintenant_utc().isoformat(), "categories": cats})
     print(f"Catalogue : {len(cartes)} cartes en {len(cats)} catégories.")
-    salon = os.environ.get("DISCORD_SALON_DECK_BUILDER")
+    salon = identifiant_salon(os.environ.get("DISCORD_SALON_DECK_BUILDER", ""))
     if not salon or not D.BOT_TOKEN:
         print("[ATTENTION] DISCORD_SALON_DECK_BUILDER ou DISCORD_BOT_TOKEN manquant : message épinglé non vérifié.")
         return
@@ -118,7 +132,11 @@ def catalogue():
         print(f"Message du constructeur introuvable (code {code}) : nouvelle publication.")
     code, m = D.discord("POST", f"/channels/{salon}/messages", json=message_epingle())
     if code not in (200, 201) or not m:
-        print(f"[ERREUR] Publication impossible dans le salon (code {code}) : le bot peut-il voir le salon et y écrire ?", file=sys.stderr)
+        raison = {404: "salon introuvable : l'identifiant du secret DISCORD_SALON_DECK_BUILDER n'est pas celui d'un salon "
+                       "(identifiant du serveur ou d'un message copié à la place ?), ou le bot n'est pas sur ce serveur",
+                  403: "le bot n'a pas le droit de voir ce salon ou d'y écrire (permissions du salon)"}.get(code, "voir le détail")
+        print(f"[ERREUR] Publication impossible dans le salon {salon[:4]}…{salon[-3:]} ({len(salon)} chiffres), code {code} : "
+              f"{raison}. Réponse de Discord : {str(m)[:200]}", file=sys.stderr)
         sys.exit(1)
     etat["message_id"] = m["id"]
     ecrire_json(FICHIER_ETAT, etat)
