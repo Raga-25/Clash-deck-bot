@@ -43,6 +43,7 @@ TACHE = {
     "bilan_beta.yml": lambda c: ("auto", "live", "final"),
     "film_guerre.yml": lambda c: "publier",
     "equipe_type.yml": lambda c: "publier",
+    "portrait.yml": lambda c: "publier",
     "deck_builder.yml": lambda c: "catalogue",
     "coach.yml": lambda c: "epingle",
 }
