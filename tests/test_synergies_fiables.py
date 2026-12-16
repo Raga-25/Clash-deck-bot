@@ -39,7 +39,7 @@ class MethodeDeck(unittest.TestCase):
         r = random.Random(3)
         self.p = {"version": 1, "days": {}}
         for k in range(4000):
-            jour = f"2026-12-{1 + k % 10:02d}"
+            jour = f"2026-12-{1 + (k // 7) % 10:02d}"          # chaque jour mêle decks forts et faibles
             if k % 2:
                 ids, attendu = [1, 2, 3, 4, 5, 6, 7, 8], 0.70       # deck fort : 70 % attendu, la paire 1-2 n'apporte rien
             else:
@@ -58,6 +58,33 @@ class MethodeDeck(unittest.TestCase):
             self.assertEqual(d.calculer_synergies(self.p)["methode"], "deck")
         with mock.patch.object(d, "COMBATS_METHODE_DECK", 10 ** 9):
             self.assertEqual(d.calculer_synergies(self.p)["methode"], "cartes")
+
+
+class JoursEgaux(unittest.TestCase):
+    """Le taux moyen varie selon le jour : une paire surtout jouée les « bons » jours ne doit pas paraître en synergie."""
+
+    def test_paire_des_bons_jours(self):
+        r = random.Random(5)
+        p = {"version": 1, "days": {}}
+        for k in range(6000):
+            bon = k % 2 == 0                                       # un jour sur deux, tout le monde gagne 80 % (biais de collecte)
+            jour = f"2026-12-{1 + (k % 10):02d}"
+            taux = 0.8 if bon else 0.3
+            if bon and k % 4 == 0:
+                ids = [1, 2, 3, 4, 5, 6, 7, 8]                     # la paire 1-2 n'est jouée que les bons jours
+            else:
+                ids = [1, 9, 10, 11, 12, 13, 14, 15] if k % 3 else [2, 16, 17, 18, 19, 20, 21, 22]
+            jouer(p, jour, ids, r.random() < taux)
+        d._DECKS_DU_JOUR.clear()
+        lift = d._lifts_globaux(p, "cartes", 50)["1-2"][1]
+        self.assertLess(abs(lift), 0.04)                           # avant la correction : environ +0,25
+
+    def test_stats_cartes_a_jours_egaux(self):
+        data = {"cards": {}, "days": {"2026-12-01": {"b": 100, "w": 80, "c": {"1": [100, 80], "2": [10, 8]}},
+                                      "2026-12-02": {"b": 100, "w": 20, "c": {"1": [100, 20], "2": [90, 18]}}}}
+        par, p0, n = d.stats_cartes(data)
+        self.assertAlmostEqual(p0, 0.5)
+        self.assertAlmostEqual(par[2]["wr"], par[1]["wr"], places=2)   # la carte 2 n'est ni meilleure ni pire : même taux que le jour
 
 
 class Citation(unittest.TestCase):

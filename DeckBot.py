@@ -412,6 +412,10 @@ def collecter(mode, tags, data, paires=None):
             d = data["days"].setdefault(jour, {"b": 0, "w": 0, "c": {}})
             d["b"] += 1
             d["w"] += 1 if c1 > c2 else 0
+            # diagnostic : combats et victoires par type de combat (pour comprendre les écarts de taux d'un jour à l'autre)
+            t = d.setdefault("t", {}).setdefault(b.get("type", "?"), [0, 0])
+            t[0] += 1
+            t[1] += 1 if c1 > c2 else 0
             for c in cartes:
                 e = d["c"].setdefault(str(c["id"]), [0, 0])
                 e[0] += 1
@@ -876,24 +880,46 @@ def nettoyer_paires(paires, aujourdhui):
                 m["pf"] = {k: v for k, v in m["pf"].items() if v[0] >= 2}
 
 
-def _somme(paires, modes):
-    """Additionne les jours de la fenêtre. Renvoie (combats, victoires, cartes, paires)."""
+def _bases_jours(paires, modes):
+    """Taux de victoire de chaque (jour, mode) et taux global de la sélection.
+    Le taux moyen des combats varie beaucoup d'un jour à l'autre dans la collecte (en guerre : 5 à 80 % selon le jour,
+    constaté le 16/12/2026). Une carte ou une paire surtout jouée les « bons » jours paraissait meilleure qu'elle n'est :
+    toutes les victoires sont donc recentrées sur la moyenne de leur jour avant les calculs (voir _recentre)."""
     b = w = 0
-    cartes, duos = {}, {}
-    for jour in paires["days"].values():
-        for nom, m in jour.items():
-            if nom not in modes:
+    bases = {}
+    for jour, j in paires["days"].items():
+        for nom, m in j.items():
+            if nom not in modes or not m.get("b"):
                 continue
             b += m["b"]
             w += m["w"]
+            bases[(jour, nom)] = m["w"] / m["b"]
+    return bases, (w / b if b else 0.5), b, w
+
+
+def _recentre(v, g, p_jour, p_global):
+    """Victoires « à jours égaux » : on retire l'avantage (ou le handicap) du jour où les parties ont été jouées."""
+    return v - g * p_jour + g * p_global
+
+
+def _somme(paires, modes):
+    """Additionne les jours de la fenêtre. Renvoie (combats, victoires, cartes, paires).
+    Les victoires des cartes et des paires sont recentrées sur la moyenne de leur jour (_bases_jours)."""
+    bases, pg, b, w = _bases_jours(paires, modes)
+    cartes, duos = {}, {}
+    for jour, j in paires["days"].items():
+        for nom, m in j.items():
+            if nom not in modes or not m.get("b"):
+                continue
+            pj = bases[(jour, nom)]
             for k, (g, v) in m["c"].items():
                 e = cartes.setdefault(k, [0, 0])
                 e[0] += g
-                e[1] += v
+                e[1] += _recentre(v, g, pj, pg)
             for k, x in m["p"].items():
                 e = duos.setdefault(k, [0, 0])
                 e[0] += x[0]
-                e[1] += x[1]
+                e[1] += _recentre(x[1], x[0], pj, pg)
     return b, w, cartes, duos
 
 
@@ -920,17 +946,19 @@ def _lifts(b, w, cartes, duos, minimum):
 
 
 def _somme_formes(paires, modes):
-    """Additionne les variantes de cartes (« cf ») et les paires avec formes (« pf ») sur la fenêtre."""
+    """Additionne les variantes de cartes (« cf ») et les paires avec formes (« pf ») sur la fenêtre (victoires à jours égaux)."""
+    bases, pg, _, _ = _bases_jours(paires, modes)
     cf, pf = {}, {}
-    for jour in paires["days"].values():
-        for nom, m in jour.items():
-            if nom not in modes:
+    for jour, j in paires["days"].items():
+        for nom, m in j.items():
+            if nom not in modes or not m.get("b"):
                 continue
+            pj = bases[(jour, nom)]
             for src, dst in ((m.get("cf") or {}, cf), (m.get("pf") or {}, pf)):
                 for k, (g, v) in src.items():
                     e = dst.setdefault(k, [0, 0])
                     e[0] += g
-                    e[1] += v
+                    e[1] += _recentre(v, g, pj, pg)
     return cf, pf
 
 
@@ -1004,19 +1032,21 @@ def _somme_deck(paires, modes):
     Les totaux d'une carte se déduisent de ses 7 paires dans chaque combat (somme des paires / 7)."""
     b = 0
     duos = {}
-    for jour in paires["days"].values():
-        for nom, m in jour.items():
-            if nom not in modes:
+    bases, pg, _, _ = _bases_jours(paires, modes)
+    for jour, j in paires["days"].items():
+        for nom, m in j.items():
+            if nom not in modes or not m.get("b"):
                 continue
             b += m.get("be", 0)
+            pj = bases[(jour, nom)]
             for k, x in m["p"].items():
                 if len(x) < 4 or not x[2]:
                     continue
                 e = duos.setdefault(k, [0, 0, 0.0])
                 # seules les parties avec attendu comptent ; leurs victoires sont estimées au prorata (les deux séries sont mêlées
-                # seulement le jour où la nouvelle collecte a commencé)
+                # seulement le jour où la nouvelle collecte a commencé), puis ramenées à jours égaux
                 e[0] += x[2]
-                e[1] += x[1] * x[2] / x[0]
+                e[1] += _recentre(x[1] * x[2] / x[0], x[2], pj, pg)
                 e[2] += x[3]
     cartes = {}
     for k, (g, v, att) in duos.items():
@@ -1256,11 +1286,14 @@ def collecte_tous_modes():
 def stats_cartes(data):
     """Winrate lissé et usage de chaque carte. Renvoie (par_carte, p0, nb_combats)."""
     jeux, vict, combats = {}, {}, 0
+    tot_b = sum(j["b"] for j in data["days"].values())
+    pg = sum(j["w"] for j in data["days"].values()) / tot_b if tot_b else 0.5
     for j in data["days"].values():
         combats += j["b"]
+        pj = j["w"] / j["b"] if j["b"] else pg
         for cid, (g, w) in j["c"].items():
             jeux[int(cid)] = jeux.get(int(cid), 0) + g
-            vict[int(cid)] = vict.get(int(cid), 0) + w
+            vict[int(cid)] = vict.get(int(cid), 0) + _recentre(w, g, pj, pg)      # à jours égaux (voir _bases_jours)
     total_g = sum(jeux.values())
     p0 = sum(vict.values()) / total_g if total_g else 0.5
     par_carte = {}

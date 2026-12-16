@@ -45,6 +45,7 @@ TACHE = {
     "equipe_type.yml": lambda c: "publier",
     "portrait.yml": lambda c: "publier",
     "mots_fleches.yml": lambda c: "publier",
+    "loupe.yml": lambda c: "publier",
     "deck_builder.yml": lambda c: "catalogue",
     "coach.yml": lambda c: "epingle",
 }

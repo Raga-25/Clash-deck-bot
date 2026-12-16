@@ -263,3 +263,8 @@ Ils couvrent le Coach, le chef d'orchestre, les évolutions et héros, les syner
 | Tâche programmée qui ne part pas | Vérifier le cron externe et le secret `DECLENCHEUR_TOKEN` ; tester le chef d'orchestre en mode **dry** |
 | Installation du zip refusée sur les workflows | Créer le secret `INSTALL_TOKEN` (Contents + Workflows en lecture et écriture) |
 | « Sauvegarde impossible après 5 essais » | Deux workflows ont écrit en même temps ; le passage suivant rattrape les données |
+
+
+## Taux « à jours égaux » (16/12/2026)
+
+Le taux moyen des combats collectés varie beaucoup d'un jour à l'autre (en guerre : 5 à 80 % selon le jour). Une carte ou une paire surtout jouée les « bons » jours paraissait meilleure qu'elle n'est. Depuis le 16/12, toutes les victoires sont comparées à la moyenne des combats du même jour avant de calculer les taux des cartes et les synergies (`_bases_jours`, `_recentre`). Effet sur les données du 13/12 : la synergie Bûcheron + Bandit passe de +15 à +5 points, et les paires de guerre jugées fiables de 231 à 56. La collecte note aussi désormais les combats par type et par jour (`t` dans les fichiers de données) pour trouver l'origine de ces écarts.
