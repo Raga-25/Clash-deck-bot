@@ -69,3 +69,24 @@ class Decision(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_panne_passagere_discord(monkeypatch):
+    """Erreur 500 de Discord : on réessaie, puis on s'arrête sans échec (le prochain passage reprendra)."""
+    import DeckBot as d
+
+    class R:
+        def __init__(self, code):
+            self.status_code, self.text = code, "{}"
+
+        def json(self):
+            return {}
+    appels = []
+    monkeypatch.setattr(d.time, "sleep", lambda s: None)
+    monkeypatch.setattr(d.requests, "request", lambda m, u, **k: appels.append(m) or R(500))
+    assert d.discord("GET", "/x")[0] == 500 and len(appels) == 4
+    appels.clear()
+    assert d.discord("POST", "/x")[0] == 500 and len(appels) == 1          # pas de nouvel envoi : risque de doublon
+    monkeypatch.setattr(d, "BOT_TOKEN", "t"); monkeypatch.setattr(d, "CHANNEL_ID", "1"); monkeypatch.setattr(d, "API_KEY", "k")
+    monkeypatch.setattr(d, "discord", lambda m, c, **k: (200, {"id": "9"}) if c == "/users/@me" else (500, None))
+    d.repondre()                                                            # pas de sys.exit(1)

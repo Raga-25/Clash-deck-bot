@@ -2605,9 +2605,10 @@ def construire_embed_gdc(decks, autres, stats, p0, combats, profil, source, note
 # 🔹 Discord (bot)
 # ========================
 def discord(methode, chemin, **kw):
-    """Appel à l'API Discord. Renvoie (code, json) ; réessaie en cas de limite de débit."""
+    """Appel à l'API Discord. Renvoie (code, json) ; réessaie en cas de limite de débit, et en cas de panne passagère de Discord
+    (erreur 5xx) pour les lectures et les actions qu'on peut refaire sans risque (pas les envois de message : risque de doublon)."""
     entetes = {"Authorization": f"Bot {BOT_TOKEN}", "User-Agent": "DiscordBot (clash-deck-bot, 1.0)"}
-    for _ in range(3):
+    for essai in range(4):
         try:
             r = requests.request(methode, f"{DISCORD_API}{chemin}", headers=entetes, timeout=15, **kw)
         except requests.RequestException as e:
@@ -2620,6 +2621,10 @@ def discord(methode, chemin, **kw):
             except ValueError:
                 attente = 2
             time.sleep(attente + 0.5)
+            continue
+        if r.status_code >= 500 and methode != "POST" and essai < 3:
+            print(f"[Discord] erreur {r.status_code} de Discord, nouvel essai dans {3 * (essai + 1)} s", file=sys.stderr)
+            time.sleep(3 * (essai + 1))
             continue
         try:
             corps = r.json() if r.text else None
@@ -2654,10 +2659,16 @@ def repondre():
         print(f"[ERREUR] Variable(s) manquante(s) : {', '.join(manquants)}", file=sys.stderr)
         sys.exit(1)
     code, moi = discord("GET", "/users/@me")
+    if code == 0 or code >= 500:
+        print(f"[ATTENTION] Discord ne répond pas (code {code}) : panne passagère, nouvel essai au prochain passage (5 min).", file=sys.stderr)
+        return
     if code != 200 or not moi:
         print(f"[ERREUR] Jeton du bot refusé par Discord (code {code}).", file=sys.stderr)
         sys.exit(1)
     code, messages = discord("GET", f"/channels/{CHANNEL_ID}/messages?limit=50")
+    if code == 0 or code >= 500:
+        print(f"[ATTENTION] Discord ne répond pas (code {code}) : panne passagère, nouvel essai au prochain passage (5 min).", file=sys.stderr)
+        return
     if code != 200 or messages is None:
         print(f"[ERREUR] Impossible de lire le salon (code {code}) : le bot a-t-il accès au salon et à l'historique ?", file=sys.stderr)
         sys.exit(1)
